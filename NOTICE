@@ -1,0 +1,20 @@
+Argus Data Classification Tool
+Copyright 2026 Atiya Sharf
+
+This product includes software developed as part of the Argus project.
+
+This product may bundle or depend on the following third-party open-source
+components, each under its own licence (all permissive and compatible with
+Apache License 2.0 redistribution — see Phase 1 Discovery & Design Document,
+Section 8, for the full technology stack decision record):
+
+  - spaCy / Microsoft Presidio design patterns — MIT License
+  - FastAPI — MIT License
+  - PostgreSQL — PostgreSQL License
+  - Celery, Redis client libraries — BSD License
+  - OpenSearch — Apache License 2.0
+  - Keycloak — Apache License 2.0
+
+This NOTICE file is provided for informational purposes only and does not
+modify the License. Update this file as dependencies are finalised during
+implementation.
