@@ -1,0 +1,39 @@
+from fastapi.testclient import TestClient
+
+from api.main import app
+
+client = TestClient(app)
+
+
+def test_health():
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_scan_detects_cnic_with_context():
+    response = client.post("/scan", json={"text": "My CNIC is 42101-1234567-1."})
+    assert response.status_code == 200
+    matches = response.json()["matches"]
+    # The trailing "1234567-1" also matches the NTN detector's pattern
+    # independently of the CNIC match; detectors are allowed to overlap.
+    cnic_matches = [m for m in matches if m["type"] == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0]["text"] == "42101-1234567-1"
+    assert cnic_matches[0]["confidence"] == "high"
+
+
+def test_scan_detects_multiple_types():
+    text = "CNIC: 42101-1234567-1, mobile: 0300-1234567."
+    response = client.post("/scan", json={"text": text})
+    assert response.status_code == 200
+    matches = response.json()["matches"]
+    types = {m["type"] for m in matches}
+    assert "CNIC" in types
+    assert "MOBILE_PK" in types
+
+
+def test_scan_empty_text_returns_no_matches():
+    response = client.post("/scan", json={"text": "Nothing sensitive here."})
+    assert response.status_code == 200
+    assert response.json()["matches"] == []

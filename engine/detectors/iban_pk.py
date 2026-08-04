@@ -1,0 +1,54 @@
+import re
+from typing import List
+
+from .base import Confidence, Match, has_nearby_keyword
+
+NAME = "IBAN_PK"
+
+PATTERN = re.compile(r"\bPK\d{2}[A-Z]{4}\d{16}\b")
+
+CONTEXT_KEYWORDS = [
+    "iban",
+    "account number",
+    "bank account",
+    "swift",
+    "beneficiary",
+]
+
+
+def mod97_checksum_valid(iban: str) -> bool:
+    """ISO 13616 mod-97 check: rearrange, letters -> numbers (A=10..Z=35), result mod 97 == 1."""
+    iban = iban.replace(" ", "").upper()
+    rearranged = iban[4:] + iban[:4]
+    remainder = 0
+    for ch in rearranged:
+        value = int(ch, 36)  # '0'-'9' -> 0-9, 'A'-'Z' -> 10-35
+        for digit_char in str(value):
+            remainder = (remainder * 10 + int(digit_char)) % 97
+    return remainder == 1
+
+
+def detect(text: str) -> List[Match]:
+    matches = []
+    for m in PATTERN.finditer(text):
+        raw = m.group()
+        valid = mod97_checksum_valid(raw)
+
+        if has_nearby_keyword(text, m.start(), m.end(), CONTEXT_KEYWORDS):
+            confidence = Confidence.HIGH
+        elif valid:
+            confidence = Confidence.MEDIUM
+        else:
+            confidence = Confidence.LOW
+
+        matches.append(
+            Match(
+                detector=NAME,
+                text=raw,
+                start=m.start(),
+                end=m.end(),
+                confidence=confidence,
+                metadata={"checksum_valid": valid},
+            )
+        )
+    return matches

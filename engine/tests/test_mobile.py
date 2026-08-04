@@ -1,0 +1,42 @@
+from engine.detectors import mobile
+from engine.detectors.base import Confidence
+
+
+def test_valid_prefix_no_context_is_medium():
+    text = "Logged number 0300-1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "0300-1234567"
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_international_format_valid_prefix():
+    text = "Reachable at +923211234567 for verification."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_context_keyword_is_high():
+    text = "Call me on 0300-1234567 anytime."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_invalid_operator_prefix_is_low():
+    text = "Logged number 0399-1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["valid_operator_prefix"] is False
+
+
+def test_non_mobile_prefix_does_not_match():
+    text = "Landline 021-1234567 or fax 0212-1234567."
+    assert mobile.detect(text) == []
+
+
+def test_no_match_in_unrelated_text():
+    assert mobile.detect("Nothing sensitive here.") == []
