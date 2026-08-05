@@ -1,10 +1,13 @@
-import os
+import base64
 from typing import List, Optional, Sequence, Tuple
 
 import asyncpg
+from celery.result import AsyncResult
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
+from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_task
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
@@ -14,10 +17,10 @@ from engine.policy import Tier, classify_matches, overall_tier
 
 app = FastAPI(title="Argus", description="Sensitive data classification engine")
 
-# S3 connection settings are server-side config, not caller-supplied - credentials
-# come from boto3's own chain (env vars, ~/.aws/credentials, or an instance role).
-S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL")
-S3_REGION_NAME = os.environ.get("S3_REGION_NAME")
+# Uploaded file bytes travel through the Celery broker as a base64 task argument,
+# so async file scans are capped well below the message-size territory that would
+# bloat Redis - larger files should go through /scan/s3 or a future streaming path.
+MAX_ASYNC_FILE_BYTES = 10 * 1024 * 1024
 
 
 class ScanRequest(BaseModel):
@@ -74,6 +77,16 @@ class DbScanResponse(BaseModel):
     rows_scanned: int
     classification: str
     matches: List[DbMatchResponse]
+
+
+class JobResponse(BaseModel):
+    job_id: str
+
+
+class JobStatusResponse(BaseModel):
+    job_id: str
+    status: str
+    result: Optional[dict] = None
 
 
 def _classify(matches: Sequence[Match]) -> Tuple[List[Tier], Tier]:
@@ -133,6 +146,19 @@ async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
     )
 
 
+@app.post("/scan/file/async", response_model=JobResponse)
+async def scan_file_async(file: UploadFile = File(...)) -> JobResponse:
+    content = await file.read()
+    if len(content) > MAX_ASYNC_FILE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File is {len(content)} bytes, exceeds the {MAX_ASYNC_FILE_BYTES}-byte async scan limit",
+        )
+    content_b64 = base64.b64encode(content).decode("ascii")
+    task = scan_file_task.delay(file.filename or "", content_b64)
+    return JobResponse(job_id=task.id)
+
+
 @app.post("/scan/s3", response_model=S3ScanResponse)
 def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
     # Deliberately a sync `def`, not `async def`: boto3 is a blocking client, and FastAPI
@@ -163,6 +189,12 @@ def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
             for match, tier in zip(matches, tiers)
         ],
     )
+
+
+@app.post("/scan/s3/async", response_model=JobResponse)
+def scan_s3_async(request: S3ScanRequest) -> JobResponse:
+    task = scan_s3_task.delay(request.bucket, request.key)
+    return JobResponse(job_id=task.id)
 
 
 @app.post("/scan/db", response_model=DbScanResponse)
@@ -210,3 +242,28 @@ async def scan_db(request: DbScanRequest) -> DbScanResponse:
             for match, tier in zip(matches, tiers)
         ],
     )
+
+
+@app.post("/scan/db/async", response_model=JobResponse)
+async def scan_db_async(request: DbScanRequest) -> JobResponse:
+    try:
+        db_connector.validate_identifier(request.table)
+        for column in request.columns or []:
+            db_connector.validate_identifier(column)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit)
+    return JobResponse(job_id=task.id)
+
+
+@app.get("/jobs/{job_id}", response_model=JobStatusResponse)
+def get_job(job_id: str) -> JobStatusResponse:
+    result = AsyncResult(job_id, app=celery_app)
+    status = result.status.lower()
+
+    payload = None
+    if result.ready():
+        payload = result.result if result.successful() else {"error": str(result.result)}
+
+    return JobStatusResponse(job_id=job_id, status=status, result=payload)

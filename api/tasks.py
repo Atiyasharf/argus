@@ -1,0 +1,111 @@
+import asyncio
+import base64
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import asyncpg
+from celery import Celery
+
+from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
+from engine.connectors import db as db_connector
+from engine.connectors import file as file_connector
+from engine.connectors import s3 as s3_connector
+from engine.detectors import detect_all
+from engine.detectors.base import Match
+from engine.policy import Tier, classify_matches, overall_tier
+
+celery_app = Celery("argus", broker=REDIS_URL, backend=REDIS_URL)
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    result_expires=60 * 60 * 24,  # Redis is the result store for this pass, not a durable audit log
+)
+
+
+def _classify(matches: Sequence[Match]) -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches)
+    return tiers, overall_tier(tiers)
+
+
+def _match_dicts(matches: Sequence[Match], tiers: Sequence[Tier]) -> List[Dict[str, Any]]:
+    return [
+        {
+            "type": match.detector,
+            "text": match.text,
+            "start": match.start,
+            "end": match.end,
+            "confidence": match.confidence.value,
+            "sensitivity": tier.value,
+        }
+        for match, tier in zip(matches, tiers)
+    ]
+
+
+@celery_app.task(name="argus.scan_file")
+def scan_file_task(filename: str, content_b64: str) -> Dict[str, Any]:
+    content = base64.b64decode(content_b64)
+    try:
+        text = file_connector.extract_text(filename, content)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    matches = detect_all(text)
+    tiers, overall = _classify(matches)
+    return {
+        "filename": filename,
+        "classification": overall.value,
+        "matches": _match_dicts(matches, tiers),
+    }
+
+
+@celery_app.task(name="argus.scan_db")
+def scan_db_task(dsn: str, table: str, columns: Optional[List[str]], limit: int) -> Dict[str, Any]:
+    try:
+        db_connector.validate_identifier(table)
+        for column in columns or []:
+            db_connector.validate_identifier(column)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    async def _run() -> Dict[str, Any]:
+        try:
+            conn = await asyncpg.connect(dsn)
+        except Exception:
+            # Same reasoning as the sync endpoint: don't forward driver internals,
+            # the DSN carries credentials.
+            return {"error": "Could not connect to the database with the given DSN."}
+
+        try:
+            matches, rows_scanned, result_columns = await db_connector.scan_table(conn, table, columns, limit)
+        except Exception as exc:
+            return {"error": f"Scan failed: {exc}"}
+        finally:
+            await conn.close()
+
+        tiers, overall = _classify(matches)
+        return {
+            "table": table,
+            "columns": result_columns,
+            "rows_scanned": rows_scanned,
+            "classification": overall.value,
+            "matches": _match_dicts(matches, tiers),
+        }
+
+    return asyncio.run(_run())
+
+
+@celery_app.task(name="argus.scan_s3")
+def scan_s3_task(bucket: str, key: str) -> Dict[str, Any]:
+    try:
+        text = s3_connector.fetch_object_text(bucket, key, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    matches = detect_all(text)
+    tiers, overall = _classify(matches)
+    return {
+        "bucket": bucket,
+        "key": key,
+        "classification": overall.value,
+        "matches": _match_dicts(matches, tiers),
+    }
