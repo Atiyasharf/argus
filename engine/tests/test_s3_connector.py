@@ -1,0 +1,69 @@
+import io
+
+import boto3
+import pytest
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
+
+from engine.connectors import s3 as s3_connector
+
+
+def _stubbed_client():
+    client = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )
+    return client, Stubber(client)
+
+
+def _body_response(content: bytes) -> dict:
+    return {"Body": StreamingBody(io.BytesIO(content), len(content)), "ContentLength": len(content)}
+
+
+def test_fetch_object_text_scans_txt_content():
+    client, stubber = _stubbed_client()
+    body = b"My CNIC is 42101-1234567-1."
+    stubber.add_response("head_object", {"ContentLength": len(body)}, {"Bucket": "docs", "Key": "notes.txt"})
+    stubber.add_response("get_object", _body_response(body), {"Bucket": "docs", "Key": "notes.txt"})
+
+    with stubber:
+        text = s3_connector.fetch_object_text("docs", "notes.txt", client=client)
+
+    assert text == body.decode("utf-8")
+
+
+def test_object_too_large_raises_before_downloading():
+    client, stubber = _stubbed_client()
+    stubber.add_response("head_object", {"ContentLength": 999}, {"Bucket": "docs", "Key": "big.txt"})
+    # No get_object stubbed -> the test fails if the code tries to download anyway.
+
+    with stubber:
+        with pytest.raises(ValueError, match="exceeds"):
+            s3_connector.fetch_object_text("docs", "big.txt", client=client, max_bytes=100)
+
+
+def test_missing_object_raises_value_error():
+    client, stubber = _stubbed_client()
+    stubber.add_client_error(
+        "head_object",
+        service_error_code="404",
+        service_message="Not Found",
+        http_status_code=404,
+    )
+
+    with stubber:
+        with pytest.raises(ValueError, match="Could not access"):
+            s3_connector.fetch_object_text("docs", "missing.txt", client=client)
+
+
+def test_unsupported_extension_raises():
+    client, stubber = _stubbed_client()
+    body = b"%PDF-1.4"
+    stubber.add_response("head_object", {"ContentLength": len(body)}, {"Bucket": "docs", "Key": "report.pdf"})
+    stubber.add_response("get_object", _body_response(body), {"Bucket": "docs", "Key": "report.pdf"})
+
+    with stubber:
+        with pytest.raises(ValueError, match="Unsupported file type"):
+            s3_connector.fetch_object_text("docs", "report.pdf", client=client)

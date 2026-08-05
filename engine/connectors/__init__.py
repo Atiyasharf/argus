@@ -1,1 +1,1 @@
-from . import db, file
+from . import db, file, s3
