@@ -1,31 +1,34 @@
 # Architecture
 
-Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `49b2453`.
+Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `49c2b25`.
 
 ## Overview
 
-Argus scans a piece of text — submitted directly, extracted from an uploaded file, or read from a
-database table — and returns two things for it:
+Argus scans a piece of text — submitted directly, extracted from an uploaded file, read from a database
+table, or fetched from an S3-compatible object — and returns two things for it:
 
 1. **Matches**: spans of text that look like a Pakistan-specific identifier or generic PII, each with a
    detector type, its location, and a confidence level.
 2. **Classification**: a sensitivity tier (`public` / `internal` / `confidential` / `restricted`) derived
    from those matches, both per-match and rolled up to a single overall tier for the whole input.
 
-Three pipeline stages, each a separate package under `engine/`, composed by a thin FastAPI layer:
+Three pipeline stages, each a separate package under `engine/`, composed by a thin FastAPI layer. A scan
+either runs inline in the request (`api/main.py`) or is handed to a Celery task that does the same work
+off the request thread (`api/tasks.py`) — same detect → classify logic either way:
 
 ```
    source                detect                 classify              respond
 ┌───────────┐      ┌──────────────────┐    ┌───────────────────┐   ┌─────────────┐
 │  raw text │─────▶│ engine/detectors │───▶│   engine/policy    │──▶│  api/main   │
-│ uploaded  │      │  (regex + check- │    │ (detector → tier,  │   │  (FastAPI   │
-│  file     │─────▶│   sum/context →  │    │  per-match, then   │   │  request/   │
-│ DB table  │      │   confidence)     │    │  overall rollup)   │   │  response)  │
-└───────────┘      └──────────────────┘    └───────────────────┘   └─────────────┘
+│ uploaded  │      │  (regex + check- │    │ (detector → tier,  │   │  (sync) or  │
+│  file     │─────▶│   sum/context →  │    │  per-match, then   │   │  api/tasks  │
+│ DB table  │      │   confidence)     │    │  overall rollup)   │   │  (async)    │
+│ S3 object │      │                   │    │                    │   └─────────────┘
+└───────────┘      └──────────────────┘    └───────────────────┘
         ▲
         │
  engine/connectors
- (file.py, db.py — turn a source into plain text or row/column values)
+ (file.py, db.py, s3.py — turn a source into plain text or row/column values)
 ```
 
 ## Repo layout
@@ -33,17 +36,19 @@ Three pipeline stages, each a separate package under `engine/`, composed by a th
 ```
 engine/
   detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, base.py
-  connectors/      file.py, db.py
+  connectors/      file.py, db.py, s3.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
-  main.py           FastAPI app: /health, /scan, /scan/file, /scan/db
+  main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /jobs/{id}
+  tasks.py          Celery app + one task per connector (scan_file/db/s3_task)
+  config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL)
   tests/
 policies/
   default.yaml      the only pack that exists today
 deploy/
-  docker-compose.dev.yml   api + postgres + redis
-  api.Dockerfile
+  docker-compose.dev.yml   api + worker + postgres + redis
+  api.Dockerfile           shared image for both api and worker (different command)
 scripts/
   check_licenses.py  fails the build on a GPL/AGPL dependency
 ```
@@ -75,7 +80,8 @@ all four detectors:
   regardless of whether validation passed
 
 `engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector and
-merges the results, sorted by start offset. This is what `api/main.py` calls for every scan.
+merges the results, sorted by start offset. Both `api/main.py` (sync endpoints) and `api/tasks.py`
+(Celery tasks) call this for every scan.
 
 ## Connectors (`engine/connectors/`)
 
@@ -94,7 +100,17 @@ themselves.
   - `fetch_rows` / `scan_rows` — deliberately split: `fetch_rows` does the I/O (asyncpg), `scan_rows` is
     a pure function over plain dicts (`row.get(column)` → `detect_all(str(value))`), so the actual
     matching logic is unit-testable without a live database.
-  - `scan_table` glues the two together and is what `api/main.py` calls.
+  - `scan_table` glues the two together and is what callers use.
+- **`s3.py`** — any S3-compatible object store (AWS S3, MinIO, DigitalOcean Spaces, ...) via `boto3`.
+  - `fetch_object_text(bucket, key, ...)` — `head_object` first to check size (20MB cap, rejected before
+    downloading), then `get_object` and decode via `file_connector.extract_text` (so `.txt`/`.csv` rules
+    live in one place, not duplicated).
+  - Credentials are **never** accepted from the API caller — only `bucket`/`key` come from the request.
+    boto3's own credential chain (env vars, `~/.aws/credentials`, or an instance role) supplies them
+    server-side; `endpoint_url`/`region_name` are also server-side config (`api/config.py`), which is
+    what makes this "any S3-compatible store," not just AWS.
+  - `client` is an injection point for tests — unit tests use `botocore.stub.Stubber` to exercise real
+    boto3 request/response handling without any network call.
 
 ## Policy engine (`engine/policy/`)
 
@@ -126,33 +142,73 @@ select anything other than `default`.
 
 ## API (`api/main.py`)
 
-FastAPI app, synchronous scanning (no job queue — see [Not yet built](#not-yet-built)).
-
 | Endpoint | Input | Behavior |
 |---|---|---|
 | `GET /health` | — | Liveness check |
-| `POST /scan` | `{"text": str}` | Runs `detect_all` directly on the given text |
+| `POST /scan` | `{"text": str}` | Runs `detect_all` directly on the given text. Sync only — see [Sync vs async](#sync-vs-async) |
 | `POST /scan/file` | multipart file upload | `file_connector.extract_text` → `detect_all`; 400 on unsupported type |
+| `POST /scan/file/async` | multipart file upload | Same, but enqueues `scan_file_task` and returns `{"job_id"}`; rejects files over 10MB before enqueueing |
 | `POST /scan/db` | `{"dsn", "table", "columns"?, "limit"?}` | Validates identifiers → connects via asyncpg → `db_connector.scan_table` → 400 on connection/scan failure |
+| `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` |
+| `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
+| `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task` and returns `{"job_id"}` |
+| `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 
-Every response shape (`ScanResponse`, `FileScanResponse`, `DbScanResponse`) includes a top-level
-`classification` field and a per-match `sensitivity` field, computed by the shared `_classify()` helper
-that wraps `classify_matches` + `overall_tier`.
+Every scan response (`ScanResponse`, `FileScanResponse`, `DbScanResponse`, `S3ScanResponse`, and the
+`result` payload of `JobStatusResponse`) includes a top-level `classification` field and a per-match
+`sensitivity` field, computed by `classify_matches` + `overall_tier`.
 
 `POST /scan/db` error handling is deliberately asymmetric: a **connection failure** returns a generic
 "could not connect" message (asyncpg's own exception text isn't forwarded, since the DSN embeds
 credentials and shouldn't leak into an API response), but a **post-connection scan failure** (e.g. table
 doesn't exist) echoes the driver's message, since schema errors don't carry credentials and the detail is
-genuinely useful for debugging a typo'd table/column name.
+genuinely useful for debugging a typo'd table/column name. `POST /scan/s3` errors are never scrubbed this
+way, since boto3 exceptions don't carry the caller's credentials in the first place (those never left the
+server).
+
+## Async execution (`api/tasks.py`)
+
+Every connector has a sync endpoint (blocks until the scan finishes) and an async twin (returns a
+`job_id` immediately). `POST /scan` (raw text) deliberately has no async variant — it's pure regex over
+caller-supplied text, effectively instant, and a queue would only add latency.
+
+- **Celery app**: Redis is both the broker and the result backend (`REDIS_URL`, already provisioned in
+  `docker-compose.dev.yml`). Results expire after 24h — this is a job-polling mechanism, not a durable
+  scan history. A Postgres-backed audit trail was considered and explicitly deferred.
+- **Tasks** (`scan_file_task`, `scan_db_task`, `scan_s3_task`) mirror their sync endpoint's logic exactly,
+  but return a plain JSON-serializable `dict` instead of a Pydantic model (Celery results must be
+  JSON-safe). `scan_db_task` bridges the async `asyncpg` connector into Celery's sync task context via
+  `asyncio.run(...)`.
+- **Expected failures don't raise.** A bad file type, an unreachable DSN, or a missing S3 key are caught
+  *inside* the task and returned as `{"error": "..."}` — the task still completes successfully from
+  Celery's point of view (`status: success`), with the failure visible in the `result` payload. This
+  keeps `GET /jobs/{id}` from needing to special-case Celery's own FAILURE state for outcomes that are
+  routine (not bugs), and avoids JSON-serializing arbitrary Python exceptions.
+- **Fast-fail before enqueueing.** `/scan/db/async` still validates table/column identifiers synchronously
+  before calling `.delay()`, and `/scan/file/async` still checks the 10MB size cap first — obviously-bad
+  input gets an immediate 400 instead of a wasted round trip through the queue.
+- **Why 10MB for async file uploads specifically**: the file's bytes are base64-encoded into the Celery
+  task's arguments and travel through the Redis broker as part of the message. There's no such limit on
+  `/scan/file` (sync) beyond what FastAPI/uvicorn already tolerate, since that path never touches Redis.
+
+`api/config.py` holds the environment-variable reads (`S3_ENDPOINT_URL`, `S3_REGION_NAME`, `REDIS_URL`)
+shared between `api/main.py` and `api/tasks.py`, so the two don't drift.
 
 ## Deployment (`deploy/`)
 
-`docker-compose.dev.yml` runs three services: `api` (built from `api.Dockerfile`, port 8000), `postgres`
-(16-alpine, port 5432 — used both as Argus's own metadata store target and, in dev, as a convenient
-target to scan against), and `redis` (7-alpine, port 6379 — provisioned but currently unused by any
-application code). `engine/`, `api/`, and `policies/` are bind-mounted into the `api` container for live
-reload during development; the Dockerfile's own `COPY` of those directories only matters for the built
-image used outside `docker compose up` with mounts.
+`docker-compose.dev.yml` runs four services, all sharing one Postgres and one Redis:
+
+- **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`.
+- **`worker`** — the *same image* as `api` (same `api.Dockerfile`), just runs
+  `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
+- **`postgres`** (16-alpine, port 5432) — both Argus's own eventual metadata store and, in dev, a
+  convenient target to scan against via `/scan/db`.
+- **`redis`** (7-alpine, port 6379) — Celery's broker and result backend (previously provisioned but
+  unused; wired up as of the async-scanning work).
+
+`engine/`, `api/`, and `policies/` are bind-mounted into both `api` and `worker` for live reload during
+development; the Dockerfile's own `COPY` of those directories only matters for a built image used outside
+`docker compose up` with mounts.
 
 ## Licensing (`scripts/check_licenses.py`)
 
@@ -160,7 +216,8 @@ Argus ships Apache-2.0, so no dependency may be GPL or AGPL licensed (LGPL is al
 dynamic linking). `make check-licenses` runs a script that inspects every installed package's
 `importlib.metadata` license/classifier fields and fails the build if `GPL` appears without `LGPL` also
 present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was chosen over `psycopg`
-(LGPL) for the Postgres driver, even though LGPL would have passed the check too.
+(LGPL) for the Postgres driver, even though LGPL would have passed the check too. `boto3`, `celery`, and
+`redis` (the Python client) are Apache-2.0/BSD-3/MIT respectively and all clear the same gate.
 
 ## Known behaviors
 
@@ -173,15 +230,18 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   is a deliberate tradeoff (fail toward over-classifying, not under-classifying) rather than a bug — but
   it means `confidential`/`restricted` results should be read as "worth a human look," not "definitely
   contains that exact data type."
+- **A "successful" async job can still contain an error.** `GET /jobs/{id}` returning `status: success`
+  means the *task ran to completion*, not that the *scan itself* found nothing wrong. Check for an
+  `"error"` key inside `result` before treating a success status as "scan came back clean."
 
 ## Not yet built
 
-- **Async job queue.** Redis + Celery are provisioned in `docker-compose.dev.yml` but unwired; all
-  scanning is synchronous today. Large file/DB scans will need this before they can return a job ID
-  instead of blocking the request.
 - **Additional policy packs.** `policies/default.yaml` is the only pack; banking/telecom/healthcare/
   government packs (per the original repo structure) don't exist yet, and there's no API-level way to
   select a non-default pack even once they do.
-- **Cloud storage connectors.** `engine/connectors/` only covers direct file upload and Postgres; S3/Blob-
-  style sources are not implemented.
+- **Whole-bucket/prefix S3 scanning.** `/scan/s3` covers exactly one object per request; listing and
+  scanning every object under a prefix is a natural fast-follow, but needs pagination and limits decided
+  first.
+- **Durable job history.** Celery results live in Redis with a 24h TTL. A Postgres-backed audit trail of
+  past scans (matching the original "PostgreSQL metadata store" stack decision) doesn't exist yet.
 - **Dashboard.** The React + Tailwind admin UI (`dashboard/`) hasn't been started.
