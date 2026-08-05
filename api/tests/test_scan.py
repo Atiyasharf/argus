@@ -21,19 +21,25 @@ def test_scan_detects_cnic_with_context():
     assert len(cnic_matches) == 1
     assert cnic_matches[0]["text"] == "42101-1234567-1"
     assert cnic_matches[0]["confidence"] == "high"
+    assert cnic_matches[0]["sensitivity"] == "restricted"
+    assert response.json()["classification"] == "restricted"
 
 
 def test_scan_detects_multiple_types():
     text = "CNIC: 42101-1234567-1, mobile: 0300-1234567."
     response = client.post("/scan", json={"text": text})
     assert response.status_code == 200
-    matches = response.json()["matches"]
-    types = {m["type"] for m in matches}
+    body = response.json()
+    types = {m["type"] for m in body["matches"]}
     assert "CNIC" in types
     assert "MOBILE_PK" in types
+    # CNIC (restricted) outranks mobile (internal), so that's the overall call.
+    assert body["classification"] == "restricted"
 
 
 def test_scan_empty_text_returns_no_matches():
     response = client.post("/scan", json={"text": "Nothing sensitive here."})
     assert response.status_code == 200
-    assert response.json()["matches"] == []
+    body = response.json()
+    assert body["matches"] == []
+    assert body["classification"] == "public"

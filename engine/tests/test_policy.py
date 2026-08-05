@@ -1,0 +1,47 @@
+import pytest
+
+from engine.detectors.base import Confidence, Match
+from engine.policy import Tier, classify_matches, load_policy_pack, overall_tier
+
+
+def _match(detector: str) -> Match:
+    return Match(detector=detector, text="x", start=0, end=1, confidence=Confidence.HIGH)
+
+
+def test_default_pack_loads_expected_tiers():
+    pack = load_policy_pack("default")
+    assert pack["CNIC"] == Tier.RESTRICTED
+    assert pack["IBAN_PK"] == Tier.RESTRICTED
+    assert pack["NTN"] == Tier.CONFIDENTIAL
+    assert pack["MOBILE_PK"] == Tier.INTERNAL
+
+
+def test_classify_matches_maps_each_detector():
+    matches = [_match("CNIC"), _match("MOBILE_PK")]
+    tiers = classify_matches(matches)
+    assert tiers == [Tier.RESTRICTED, Tier.INTERNAL]
+
+
+def test_unmapped_detector_defaults_to_restricted():
+    tiers = classify_matches([_match("SOME_FUTURE_DETECTOR")])
+    assert tiers == [Tier.RESTRICTED]
+
+
+def test_confidence_does_not_affect_tier():
+    low = Match(detector="MOBILE_PK", text="x", start=0, end=1, confidence=Confidence.LOW)
+    high = Match(detector="MOBILE_PK", text="x", start=0, end=1, confidence=Confidence.HIGH)
+    assert classify_matches([low]) == classify_matches([high])
+
+
+def test_overall_tier_picks_highest():
+    tiers = [Tier.INTERNAL, Tier.RESTRICTED, Tier.PUBLIC]
+    assert overall_tier(tiers) == Tier.RESTRICTED
+
+
+def test_overall_tier_of_empty_list_is_public():
+    assert overall_tier([]) == Tier.PUBLIC
+
+
+def test_unknown_policy_pack_raises():
+    with pytest.raises(ValueError, match="Unknown policy pack"):
+        load_policy_pack("does-not-exist")

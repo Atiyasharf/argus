@@ -18,6 +18,8 @@ def test_scan_file_detects_cnic_in_txt():
     cnic_matches = [m for m in body["matches"] if m["type"] == "CNIC"]
     assert len(cnic_matches) == 1
     assert cnic_matches[0]["confidence"] == "high"
+    assert cnic_matches[0]["sensitivity"] == "restricted"
+    assert body["classification"] == "restricted"
 
 
 def test_scan_file_detects_matches_in_csv():
@@ -27,8 +29,10 @@ def test_scan_file_detects_matches_in_csv():
         files={"file": ("customers.csv", io.BytesIO(csv_bytes), "text/csv")},
     )
     assert response.status_code == 200
-    types = {m["type"] for m in response.json()["matches"]}
+    body = response.json()
+    types = {m["type"] for m in body["matches"]}
     assert "CNIC" in types
+    assert body["classification"] == "restricted"
 
 
 def test_scan_file_rejects_unsupported_extension():

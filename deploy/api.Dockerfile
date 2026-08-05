@@ -5,6 +5,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY engine ./engine
 COPY api ./api
+COPY policies ./policies
 
 RUN pip install --no-cache-dir .
 

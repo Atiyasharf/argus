@@ -1,0 +1,13 @@
+name: default
+description: >
+  Baseline sensitivity mapping applied when no industry-specific policy pack
+  is selected. One tier per detector type, independent of match confidence
+  (confidence reflects how sure we are it's a real match, not how sensitive
+  the data type is). Industry packs (banking, telecom, healthcare,
+  government) can override these per data type once their rules are known.
+
+tiers:
+  CNIC: restricted        # national identity number
+  IBAN_PK: restricted      # bank account access
+  NTN: confidential        # business tax identifier
+  MOBILE_PK: internal       # personal contact info

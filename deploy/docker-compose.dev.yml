@@ -16,6 +16,7 @@ services:
     volumes:
       - ../engine:/app/engine
       - ../api:/app/api
+      - ../policies:/app/policies
 
   postgres:
     image: postgres:16-alpine

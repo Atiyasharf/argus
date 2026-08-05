@@ -63,6 +63,8 @@ def test_scan_db_detects_cnic_in_table():
         assert cnic_matches[0]["confidence"] == "high"
         assert cnic_matches[0]["column"] == "notes"
         assert cnic_matches[0]["row"] == 0
+        assert cnic_matches[0]["sensitivity"] == "restricted"
+        assert body["classification"] == "restricted"
     finally:
         asyncio.run(_run_sql("DROP TABLE IF EXISTS argus_test_customers"))
 
@@ -84,6 +86,11 @@ def test_scan_db_auto_discovers_text_columns():
         assert "phone" in body["columns"]
         mobile_matches = [m for m in body["matches"] if m["type"] == "MOBILE_PK"]
         assert len(mobile_matches) == 1
+        assert mobile_matches[0]["sensitivity"] == "internal"
+        # The digits also incidentally match the NTN pattern (Low confidence,
+        # no NTN/FBR context) -> confidential, which outranks mobile's
+        # internal tier since tier assignment ignores confidence by design.
+        assert body["classification"] == "confidential"
     finally:
         asyncio.run(_run_sql("DROP TABLE IF EXISTS argus_test_leads"))
 

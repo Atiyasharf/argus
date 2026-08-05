@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 
 import asyncpg
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
 from engine.detectors import detect_all
+from engine.detectors.base import Match
+from engine.policy import Tier, classify_matches, overall_tier
 
 app = FastAPI(title="Argus", description="Sensitive data classification engine")
 
@@ -21,14 +23,17 @@ class MatchResponse(BaseModel):
     start: int
     end: int
     confidence: str
+    sensitivity: str
 
 
 class ScanResponse(BaseModel):
+    classification: str
     matches: List[MatchResponse]
 
 
 class FileScanResponse(BaseModel):
     filename: str
+    classification: str
     matches: List[MatchResponse]
 
 
@@ -48,7 +53,13 @@ class DbScanResponse(BaseModel):
     table: str
     columns: List[str]
     rows_scanned: int
+    classification: str
     matches: List[DbMatchResponse]
+
+
+def _classify(matches: Sequence[Match]) -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches)
+    return tiers, overall_tier(tiers)
 
 
 @app.get("/health")
@@ -59,7 +70,9 @@ def health() -> dict:
 @app.post("/scan", response_model=ScanResponse)
 def scan(request: ScanRequest) -> ScanResponse:
     matches = detect_all(request.text)
+    tiers, overall = _classify(matches)
     return ScanResponse(
+        classification=overall.value,
         matches=[
             MatchResponse(
                 type=match.detector,
@@ -67,9 +80,10 @@ def scan(request: ScanRequest) -> ScanResponse:
                 start=match.start,
                 end=match.end,
                 confidence=match.confidence.value,
+                sensitivity=tier.value,
             )
-            for match in matches
-        ]
+            for match, tier in zip(matches, tiers)
+        ],
     )
 
 
@@ -82,8 +96,10 @@ async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
         raise HTTPException(status_code=400, detail=str(exc))
 
     matches = detect_all(text)
+    tiers, overall = _classify(matches)
     return FileScanResponse(
         filename=file.filename or "",
+        classification=overall.value,
         matches=[
             MatchResponse(
                 type=match.detector,
@@ -91,8 +107,9 @@ async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
                 start=match.start,
                 end=match.end,
                 confidence=match.confidence.value,
+                sensitivity=tier.value,
             )
-            for match in matches
+            for match, tier in zip(matches, tiers)
         ],
     )
 
@@ -122,10 +139,12 @@ async def scan_db(request: DbScanRequest) -> DbScanResponse:
     finally:
         await conn.close()
 
+    tiers, overall = _classify(matches)
     return DbScanResponse(
         table=request.table,
         columns=columns,
         rows_scanned=rows_scanned,
+        classification=overall.value,
         matches=[
             DbMatchResponse(
                 type=match.detector,
@@ -133,9 +152,10 @@ async def scan_db(request: DbScanRequest) -> DbScanResponse:
                 start=match.start,
                 end=match.end,
                 confidence=match.confidence.value,
+                sensitivity=tier.value,
                 column=match.metadata["column"],
                 row=match.metadata["row"],
             )
-            for match in matches
+            for match, tier in zip(matches, tiers)
         ],
     )
