@@ -67,3 +67,81 @@ def test_unsupported_extension_raises():
     with stubber:
         with pytest.raises(ValueError, match="Unsupported file type"):
             s3_connector.fetch_object_text("docs", "report.pdf", client=client)
+
+
+def test_list_object_keys_paginates_across_pages():
+    client, stubber = _stubbed_client()
+    stubber.add_response(
+        "list_objects_v2",
+        {"Contents": [{"Key": "a.txt"}, {"Key": "b.txt"}], "IsTruncated": True, "NextContinuationToken": "tok"},
+        {"Bucket": "docs", "Prefix": "customers/", "MaxKeys": 500},
+    )
+    stubber.add_response(
+        "list_objects_v2",
+        {"Contents": [{"Key": "c.txt"}], "IsTruncated": False},
+        {"Bucket": "docs", "Prefix": "customers/", "MaxKeys": 498, "ContinuationToken": "tok"},
+    )
+
+    with stubber:
+        keys, truncated = s3_connector.list_object_keys("docs", "customers/", max_objects=500, client=client)
+
+    assert keys == ["a.txt", "b.txt", "c.txt"]
+    assert truncated is False
+
+
+def test_list_object_keys_reports_truncated_when_cap_reached():
+    client, stubber = _stubbed_client()
+    stubber.add_response(
+        "list_objects_v2",
+        {"Contents": [{"Key": "a.txt"}, {"Key": "b.txt"}], "IsTruncated": True, "NextContinuationToken": "tok"},
+        {"Bucket": "docs", "Prefix": "", "MaxKeys": 2},
+    )
+
+    with stubber:
+        keys, truncated = s3_connector.list_object_keys("docs", "", max_objects=2, client=client)
+
+    assert keys == ["a.txt", "b.txt"]
+    assert truncated is True
+
+
+def test_list_object_keys_empty_prefix_lists_whole_bucket():
+    client, stubber = _stubbed_client()
+    stubber.add_response(
+        "list_objects_v2",
+        {"Contents": [{"Key": "a.txt"}], "IsTruncated": False},
+        {"Bucket": "docs", "Prefix": "", "MaxKeys": 500},
+    )
+
+    with stubber:
+        keys, truncated = s3_connector.list_object_keys("docs", client=client)
+
+    assert keys == ["a.txt"]
+    assert truncated is False
+
+
+def test_scan_prefix_skips_unsupported_objects_and_scans_rest():
+    client, stubber = _stubbed_client()
+    stubber.add_response(
+        "list_objects_v2",
+        {"Contents": [{"Key": "notes.txt"}, {"Key": "report.pdf"}], "IsTruncated": False},
+        {"Bucket": "docs", "Prefix": "", "MaxKeys": 500},
+    )
+    txt_body = b"My CNIC is 42101-1234567-1."
+    stubber.add_response("head_object", {"ContentLength": len(txt_body)}, {"Bucket": "docs", "Key": "notes.txt"})
+    stubber.add_response("get_object", _body_response(txt_body), {"Bucket": "docs", "Key": "notes.txt"})
+    pdf_body = b"%PDF-1.4"
+    stubber.add_response("head_object", {"ContentLength": len(pdf_body)}, {"Bucket": "docs", "Key": "report.pdf"})
+    stubber.add_response("get_object", _body_response(pdf_body), {"Bucket": "docs", "Key": "report.pdf"})
+
+    with stubber:
+        result = s3_connector.scan_prefix("docs", "", client=client)
+
+    assert result["scanned_keys"] == ["notes.txt"]
+    assert len(result["skipped"]) == 1
+    assert result["skipped"][0]["key"] == "report.pdf"
+    assert "Unsupported file type" in result["skipped"][0]["reason"]
+    assert result["truncated"] is False
+
+    cnic_matches = [m for m in result["matches"] if m.detector == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0].metadata["key"] == "notes.txt"

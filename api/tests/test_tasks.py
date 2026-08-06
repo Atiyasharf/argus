@@ -5,7 +5,7 @@ import os
 import asyncpg
 import pytest
 
-from api.tasks import scan_db_task, scan_file_task, scan_s3_task
+from api.tasks import scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 
 TEST_DSN = os.environ.get("TEST_DATABASE_URL", "postgresql://argus:argus@localhost:5432/argus")
 
@@ -63,6 +63,11 @@ def test_scan_s3_task_returns_error_for_missing_credentials_or_object():
     # No real S3 target configured for this unit test - just confirms the task
     # catches the connector's ValueError and returns it rather than raising.
     result = scan_s3_task("nonexistent-bucket-argus-unit-test", "notes.txt")
+    assert "error" in result
+
+
+def test_scan_s3_prefix_task_returns_error_for_missing_bucket():
+    result = scan_s3_prefix_task("nonexistent-bucket-argus-unit-test", "", 500)
     assert "error" in result
 
 

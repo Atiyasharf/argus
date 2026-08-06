@@ -101,3 +101,15 @@ def test_scan_s3_async_round_trip_missing_object():
     # so the job itself still reports "success" - the failure is inside the result.
     assert body["status"] == "success"
     assert "error" in body["result"]
+
+
+def test_scan_s3_prefix_async_returns_job_id():
+    # No S3 target configured for this environment/worker - just confirms the
+    # submit endpoint enqueues and returns a job id. Full round-trip behavior
+    # (skip-on-error, prefix filtering, truncation) is covered live in
+    # engine/tests/test_s3_connector.py's Stubber tests and was manually
+    # verified against a real worker + S3-compatible server before this change
+    # was committed.
+    response = client.post("/scan/s3/prefix/async", json={"bucket": "argus-test", "prefix": "customers/"})
+    assert response.status_code == 200
+    assert "job_id" in response.json()

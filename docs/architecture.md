@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `49c2b25`.
+Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `7dd2bec`.
 
 ## Overview
 
@@ -40,8 +40,8 @@ engine/
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
-  main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /jobs/{id}
-  tasks.py          Celery app + one task per connector (scan_file/db/s3_task)
+  main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /scan/s3/prefix/async, /jobs/{id}
+  tasks.py          Celery app + one task per connector (scan_file/db/s3_task, plus scan_s3_prefix_task)
   config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL)
   tests/
 policies/
@@ -111,6 +111,15 @@ themselves.
     what makes this "any S3-compatible store," not just AWS.
   - `client` is an injection point for tests — unit tests use `botocore.stub.Stubber` to exercise real
     boto3 request/response handling without any network call.
+  - `list_object_keys(bucket, prefix, max_objects=500)` — paginates `list_objects_v2` internally (S3 caps
+    each page at 1000 keys) until either `max_objects` is reached or the prefix is exhausted. Returns
+    `(keys, truncated)`; `truncated=True` means the prefix has more objects than this call collected, not
+    that anything failed.
+  - `scan_prefix(bucket, prefix, max_objects=500)` — lists then fetches+detects each object, mirroring
+    `db.py`'s `scan_table` (fetch + detect + tag in one call, not left to the caller). A per-object failure
+    (unsupported type, oversized, unreadable) is **skipped, not fatal** — recorded in a `skipped` list with
+    a reason, while the rest of the prefix keeps scanning. Matches are tagged with `metadata["key"]`, same
+    pattern as `db.py` tagging `column`/`row`.
 
 ## Policy engine (`engine/policy/`)
 
@@ -152,6 +161,7 @@ select anything other than `default`.
 | `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` |
 | `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task` and returns `{"job_id"}` |
+| `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task`; no sync equivalent exists |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 
 Every scan response (`ScanResponse`, `FileScanResponse`, `DbScanResponse`, `S3ScanResponse`, and the
@@ -175,10 +185,15 @@ caller-supplied text, effectively instant, and a queue would only add latency.
 - **Celery app**: Redis is both the broker and the result backend (`REDIS_URL`, already provisioned in
   `docker-compose.dev.yml`). Results expire after 24h — this is a job-polling mechanism, not a durable
   scan history. A Postgres-backed audit trail was considered and explicitly deferred.
-- **Tasks** (`scan_file_task`, `scan_db_task`, `scan_s3_task`) mirror their sync endpoint's logic exactly,
-  but return a plain JSON-serializable `dict` instead of a Pydantic model (Celery results must be
-  JSON-safe). `scan_db_task` bridges the async `asyncpg` connector into Celery's sync task context via
-  `asyncio.run(...)`.
+- **Tasks** (`scan_file_task`, `scan_db_task`, `scan_s3_task`, `scan_s3_prefix_task`) mirror their sync
+  endpoint's logic exactly (`scan_s3_prefix_task` has no sync endpoint to mirror — it's async-only, since
+  scanning N objects is exactly the kind of work the queue exists for), but return a plain
+  JSON-serializable `dict` instead of a Pydantic model (Celery results must be JSON-safe). `scan_db_task`
+  bridges the async `asyncpg` connector into Celery's sync task context via `asyncio.run(...)`.
+- **Prefix scans cap at N objects, they don't paginate for the caller.** `max_objects` (default 500, cap
+  5000) bounds a single job's worst case instead of a continuation-token API — a prefix bigger than the
+  cap comes back with `truncated: true` so the caller knows the result is partial, rather than silently
+  incomplete. Re-running with a narrower prefix is the expected way to see the rest, for now.
 - **Expected failures don't raise.** A bad file type, an unreachable DSN, or a missing S3 key are caught
   *inside* the task and returned as `{"error": "..."}` — the task still completes successfully from
   Celery's point of view (`status: success`), with the failure visible in the `result` payload. This
@@ -233,15 +248,16 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 - **A "successful" async job can still contain an error.** `GET /jobs/{id}` returning `status: success`
   means the *task ran to completion*, not that the *scan itself* found nothing wrong. Check for an
   `"error"` key inside `result` before treating a success status as "scan came back clean."
+- **A "successful" prefix scan can still have skipped objects.** Similarly, `scan_s3_prefix_task`
+  succeeding doesn't mean every object under the prefix was scanned — check `skipped` (which objects, and
+  why) and `truncated` (whether the prefix had more objects than `max_objects` allowed) before treating an
+  empty `matches` list as "nothing sensitive in this prefix."
 
 ## Not yet built
 
 - **Additional policy packs.** `policies/default.yaml` is the only pack; banking/telecom/healthcare/
   government packs (per the original repo structure) don't exist yet, and there's no API-level way to
   select a non-default pack even once they do.
-- **Whole-bucket/prefix S3 scanning.** `/scan/s3` covers exactly one object per request; listing and
-  scanning every object under a prefix is a natural fast-follow, but needs pagination and limits decided
-  first.
 - **Durable job history.** Celery results live in Redis with a 24h TTL. A Postgres-backed audit trail of
   past scans (matching the original "PostgreSQL metadata store" stack decision) doesn't exist yet.
 - **Dashboard.** The React + Tailwind admin UI (`dashboard/`) hasn't been started.

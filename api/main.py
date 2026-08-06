@@ -7,7 +7,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
-from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_task
+from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
@@ -57,6 +57,12 @@ class S3ScanResponse(BaseModel):
     key: str
     classification: str
     matches: List[MatchResponse]
+
+
+class S3PrefixScanRequest(BaseModel):
+    bucket: str
+    prefix: str = ""
+    max_objects: int = Field(default=500, gt=0, le=5000)
 
 
 class DbScanRequest(BaseModel):
@@ -194,6 +200,14 @@ def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
 @app.post("/scan/s3/async", response_model=JobResponse)
 def scan_s3_async(request: S3ScanRequest) -> JobResponse:
     task = scan_s3_task.delay(request.bucket, request.key)
+    return JobResponse(job_id=task.id)
+
+
+@app.post("/scan/s3/prefix/async", response_model=JobResponse)
+def scan_s3_prefix_async(request: S3PrefixScanRequest) -> JobResponse:
+    # Async only: scanning a whole prefix is exactly the kind of work the queue
+    # exists for, and /scan/s3 stays simple for the single-object case.
+    task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects)
     return JobResponse(job_id=task.id)
 
 

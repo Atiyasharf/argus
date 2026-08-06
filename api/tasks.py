@@ -109,3 +109,36 @@ def scan_s3_task(bucket: str, key: str) -> Dict[str, Any]:
         "classification": overall.value,
         "matches": _match_dicts(matches, tiers),
     }
+
+
+@celery_app.task(name="argus.scan_s3_prefix")
+def scan_s3_prefix_task(bucket: str, prefix: str, max_objects: int) -> Dict[str, Any]:
+    try:
+        result = s3_connector.scan_prefix(
+            bucket, prefix, max_objects=max_objects, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME
+        )
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    matches = result["matches"]
+    tiers, overall = _classify(matches)
+    return {
+        "bucket": bucket,
+        "prefix": prefix,
+        "classification": overall.value,
+        "scanned_keys": result["scanned_keys"],
+        "skipped": result["skipped"],
+        "truncated": result["truncated"],
+        "matches": [
+            {
+                "type": match.detector,
+                "text": match.text,
+                "start": match.start,
+                "end": match.end,
+                "confidence": match.confidence.value,
+                "sensitivity": tier.value,
+                "key": match.metadata["key"],
+            }
+            for match, tier in zip(matches, tiers)
+        ],
+    }
