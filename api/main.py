@@ -1,11 +1,14 @@
+import asyncio
 import base64
-from typing import List, Optional, Sequence, Tuple
+import uuid
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import asyncpg
 from celery.result import AsyncResult
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from api import history
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
@@ -37,12 +40,14 @@ class MatchResponse(BaseModel):
 
 
 class ScanResponse(BaseModel):
+    scan_id: str
     policy: str
     classification: str
     matches: List[MatchResponse]
 
 
 class FileScanResponse(BaseModel):
+    scan_id: str
     filename: str
     policy: str
     classification: str
@@ -55,6 +60,7 @@ class S3ScanRequest(BaseModel):
 
 
 class S3ScanResponse(BaseModel):
+    scan_id: str
     bucket: str
     key: str
     policy: str
@@ -81,6 +87,7 @@ class DbMatchResponse(MatchResponse):
 
 
 class DbScanResponse(BaseModel):
+    scan_id: str
     table: str
     columns: List[str]
     rows_scanned: int
@@ -99,9 +106,47 @@ class JobStatusResponse(BaseModel):
     result: Optional[dict] = None
 
 
+class ScanHistorySummary(BaseModel):
+    id: str
+    scan_type: str
+    mode: str
+    policy: str
+    classification: str
+    match_count: int
+    source: dict
+    created_at: str
+
+
+class ScanHistoryDetail(ScanHistorySummary):
+    matches: List[dict]
+
+
+class ScanHistoryListResponse(BaseModel):
+    scans: List[ScanHistorySummary]
+
+
 def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
     tiers = classify_matches(matches, policy=policy)
     return tiers, overall_tier(tiers)
+
+
+def _match_dicts(
+    matches: Sequence[Match], tiers: Sequence[Tier], extra: Optional[Callable[[Match], Dict[str, Any]]] = None
+) -> List[Dict[str, Any]]:
+    result = []
+    for match, tier in zip(matches, tiers):
+        entry = {
+            "type": match.detector,
+            "text": match.text,
+            "start": match.start,
+            "end": match.end,
+            "confidence": match.confidence.value,
+            "sensitivity": tier.value,
+        }
+        if extra is not None:
+            entry.update(extra(match))
+        result.append(entry)
+    return result
 
 
 def _validate_policy(policy: str) -> None:
@@ -122,20 +167,14 @@ def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     _validate_policy(policy)
     matches = detect_all(request.text)
     tiers, overall = _classify(matches, policy)
+    match_dicts = _match_dicts(matches, tiers)
+    scan_id = str(uuid.uuid4())
+    asyncio.run(history.record_scan(scan_id, "text", "sync", policy, overall.value, match_dicts, source={}))
     return ScanResponse(
+        scan_id=scan_id,
         policy=policy,
         classification=overall.value,
-        matches=[
-            MatchResponse(
-                type=match.detector,
-                text=match.text,
-                start=match.start,
-                end=match.end,
-                confidence=match.confidence.value,
-                sensitivity=tier.value,
-            )
-            for match, tier in zip(matches, tiers)
-        ],
+        matches=[MatchResponse(**d) for d in match_dicts],
     )
 
 
@@ -150,21 +189,17 @@ async def scan_file(file: UploadFile = File(...), policy: str = "default") -> Fi
 
     matches = detect_all(text)
     tiers, overall = _classify(matches, policy)
+    match_dicts = _match_dicts(matches, tiers)
+    scan_id = str(uuid.uuid4())
+    await history.record_scan(
+        scan_id, "file", "sync", policy, overall.value, match_dicts, source={"filename": file.filename or ""}
+    )
     return FileScanResponse(
+        scan_id=scan_id,
         filename=file.filename or "",
         policy=policy,
         classification=overall.value,
-        matches=[
-            MatchResponse(
-                type=match.detector,
-                text=match.text,
-                start=match.start,
-                end=match.end,
-                confidence=match.confidence.value,
-                sensitivity=tier.value,
-            )
-            for match, tier in zip(matches, tiers)
-        ],
+        matches=[MatchResponse(**d) for d in match_dicts],
     )
 
 
@@ -197,22 +232,28 @@ def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
 
     matches = detect_all(text)
     tiers, overall = _classify(matches, policy)
+    match_dicts = _match_dicts(matches, tiers)
+    scan_id = str(uuid.uuid4())
+    # asyncio.run is safe here: FastAPI runs sync `def` path operations in a
+    # threadpool worker thread, which has no event loop of its own.
+    asyncio.run(
+        history.record_scan(
+            scan_id,
+            "s3",
+            "sync",
+            policy,
+            overall.value,
+            match_dicts,
+            source={"bucket": request.bucket, "key": request.key},
+        )
+    )
     return S3ScanResponse(
+        scan_id=scan_id,
         bucket=request.bucket,
         key=request.key,
         policy=policy,
         classification=overall.value,
-        matches=[
-            MatchResponse(
-                type=match.detector,
-                text=match.text,
-                start=match.start,
-                end=match.end,
-                confidence=match.confidence.value,
-                sensitivity=tier.value,
-            )
-            for match, tier in zip(matches, tiers)
-        ],
+        matches=[MatchResponse(**d) for d in match_dicts],
     )
 
 
@@ -259,25 +300,25 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
         await conn.close()
 
     tiers, overall = _classify(matches, policy)
+    match_dicts = _match_dicts(matches, tiers, extra=lambda m: {"column": m.metadata["column"], "row": m.metadata["row"]})
+    scan_id = str(uuid.uuid4())
+    await history.record_scan(
+        scan_id,
+        "db",
+        "sync",
+        policy,
+        overall.value,
+        match_dicts,
+        source={"table": request.table, "columns": columns, "rows_scanned": rows_scanned},
+    )
     return DbScanResponse(
+        scan_id=scan_id,
         table=request.table,
         columns=columns,
         rows_scanned=rows_scanned,
         policy=policy,
         classification=overall.value,
-        matches=[
-            DbMatchResponse(
-                type=match.detector,
-                text=match.text,
-                start=match.start,
-                end=match.end,
-                confidence=match.confidence.value,
-                sensitivity=tier.value,
-                column=match.metadata["column"],
-                row=match.metadata["row"],
-            )
-            for match, tier in zip(matches, tiers)
-        ],
+        matches=[DbMatchResponse(**d) for d in match_dicts],
     )
 
 
@@ -305,3 +346,23 @@ def get_job(job_id: str) -> JobStatusResponse:
         payload = result.result if result.successful() else {"error": str(result.result)}
 
     return JobStatusResponse(job_id=job_id, status=status, result=payload)
+
+
+@app.get("/scans", response_model=ScanHistoryListResponse)
+async def list_scan_history(limit: int = 50, scan_type: Optional[str] = None) -> ScanHistoryListResponse:
+    limit = max(1, min(limit, 200))
+    rows = await history.list_scans(limit=limit, scan_type=scan_type)
+    return ScanHistoryListResponse(scans=[ScanHistorySummary(**row) for row in rows])
+
+
+@app.get("/scans/{scan_id}", response_model=ScanHistoryDetail)
+async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
+    try:
+        uuid.UUID(scan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid scan id: {scan_id!r}")
+
+    row = await history.get_scan(scan_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"No scan found with id {scan_id!r}")
+    return ScanHistoryDetail(**row)

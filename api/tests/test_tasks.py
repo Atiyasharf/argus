@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import uuid
 
 import asyncpg
 import pytest
@@ -38,14 +39,16 @@ async def _run_sql(*statements: str, params: list = None) -> None:
         await conn.close()
 
 
-# Calling a Celery task instance directly (not .delay()/.apply_async()) runs the
-# underlying function synchronously with no broker/backend involved - this tests
-# the task's business logic in isolation from Celery itself.
+# `.apply(args=...)` runs the task synchronously with no broker/backend involved
+# (like a direct call), but - unlike calling the task instance directly - it builds
+# a real request context, so `self.request.id` is a genuine UUID instead of None.
+# That id becomes the scan's history record id, so it matters here.
 
 
 def test_scan_file_task_detects_cnic():
     content_b64 = base64.b64encode(b"My CNIC is 42101-1234567-1.").decode("ascii")
-    result = scan_file_task("notes.txt", content_b64)
+    result = scan_file_task.apply(args=("notes.txt", content_b64)).get()
+    assert uuid.UUID(result["scan_id"])
     assert result["filename"] == "notes.txt"
     assert result["classification"] == "restricted"
     cnic_matches = [m for m in result["matches"] if m["type"] == "CNIC"]
@@ -54,7 +57,7 @@ def test_scan_file_task_detects_cnic():
 
 def test_scan_file_task_returns_error_for_unsupported_type():
     content_b64 = base64.b64encode(b"%PDF-1.4").decode("ascii")
-    result = scan_file_task("report.pdf", content_b64)
+    result = scan_file_task.apply(args=("report.pdf", content_b64)).get()
     assert "error" in result
     assert "Unsupported file type" in result["error"]
 
@@ -62,12 +65,12 @@ def test_scan_file_task_returns_error_for_unsupported_type():
 def test_scan_s3_task_returns_error_for_missing_credentials_or_object():
     # No real S3 target configured for this unit test - just confirms the task
     # catches the connector's ValueError and returns it rather than raising.
-    result = scan_s3_task("nonexistent-bucket-argus-unit-test", "notes.txt")
+    result = scan_s3_task.apply(args=("nonexistent-bucket-argus-unit-test", "notes.txt")).get()
     assert "error" in result
 
 
 def test_scan_s3_prefix_task_returns_error_for_missing_bucket():
-    result = scan_s3_prefix_task("nonexistent-bucket-argus-unit-test", "", 500)
+    result = scan_s3_prefix_task.apply(args=("nonexistent-bucket-argus-unit-test", "", 500)).get()
     assert "error" in result
 
 
@@ -82,7 +85,8 @@ def test_scan_db_task_detects_cnic_in_table():
         )
     )
     try:
-        result = scan_db_task(TEST_DSN, "argus_test_task_customers", ["notes"], 1000)
+        result = scan_db_task.apply(args=(TEST_DSN, "argus_test_task_customers", ["notes"], 1000)).get()
+        assert uuid.UUID(result["scan_id"])
         assert result["rows_scanned"] == 1
         cnic_matches = [m for m in result["matches"] if m["type"] == "CNIC"]
         assert len(cnic_matches) == 1
@@ -92,5 +96,5 @@ def test_scan_db_task_detects_cnic_in_table():
 
 
 def test_scan_db_task_returns_error_for_bad_dsn():
-    result = scan_db_task("postgresql://nope:nope@localhost:1/nope", "customers", None, 1000)
+    result = scan_db_task.apply(args=("postgresql://nope:nope@localhost:1/nope", "customers", None, 1000)).get()
     assert "error" in result

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `c0481ef`.
+Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `f37407d`.
 
 ## Overview
 
@@ -40,9 +40,11 @@ engine/
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
-  main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /scan/s3/prefix/async, /jobs/{id}
+  main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /scan/s3/prefix/async,
+                    /jobs/{id}, /scans, /scans/{id}
   tasks.py          Celery app + one task per connector (scan_file/db/s3_task, plus scan_s3_prefix_task)
-  config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL)
+  history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
+  config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL, DATABASE_URL)
   tests/
 policies/
   default.yaml      baseline pack, used when no `policy` query param is given
@@ -178,10 +180,15 @@ query parameter (see [Policy engine](#policy-engine-enginepolicy)).
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task` and returns `{"job_id"}` |
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task`; no sync equivalent exists |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
+| `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
+| `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
 
 Every scan response (`ScanResponse`, `FileScanResponse`, `DbScanResponse`, `S3ScanResponse`, and the
-`result` payload of `JobStatusResponse`) includes a top-level `classification` field and a per-match
-`sensitivity` field, computed by `classify_matches` + `overall_tier`.
+`result` payload of `JobStatusResponse`) includes a top-level `scan_id`, `classification`, and a
+per-match `sensitivity` field, computed by `classify_matches` + `overall_tier`. For async jobs, `scan_id`
+and `job_id` are **the same value** — `api/tasks.py`'s tasks are declared with `bind=True` and use
+`self.request.id` as the scan id, so `GET /jobs/{job_id}` and `GET /scans/{scan_id}` (once written) refer
+to the identical record.
 
 `POST /scan/db` error handling is deliberately asymmetric: a **connection failure** returns a generic
 "could not connect" message (asyncpg's own exception text isn't forwarded, since the DSN embeds
@@ -221,8 +228,37 @@ caller-supplied text, effectively instant, and a queue would only add latency.
   task's arguments and travel through the Redis broker as part of the message. There's no such limit on
   `/scan/file` (sync) beyond what FastAPI/uvicorn already tolerate, since that path never touches Redis.
 
-`api/config.py` holds the environment-variable reads (`S3_ENDPOINT_URL`, `S3_REGION_NAME`, `REDIS_URL`)
-shared between `api/main.py` and `api/tasks.py`, so the two don't drift.
+`api/config.py` holds the environment-variable reads (`S3_ENDPOINT_URL`, `S3_REGION_NAME`, `REDIS_URL`,
+`DATABASE_URL`) shared between `api/main.py` and `api/tasks.py`, so the two don't drift.
+
+## Scan history (`api/history.py`)
+
+Every scan — sync or async, any source type — writes a row to a `scan_history` table in Postgres:
+sync endpoints write inline before returning; Celery tasks write after finishing, right before returning
+their result dict.
+
+- **The matched value is never persisted.** `_strip_matched_text` is the single place this is enforced -
+  every match dict passed to `record_scan` has its `"text"` key removed before the `INSERT`, regardless
+  of which endpoint or task called it. What *is* stored: detector type, confidence, sensitivity, span
+  offsets, and source-location metadata (filename / bucket+key / table+column+row) - enough to say *what
+  kind of thing was found and where*, never the sensitive value itself. This was a deliberate call: a
+  classification tool's own audit log becoming a second copy of the sensitive data it found would be a
+  real risk, not just an inconvenience.
+- **Schema is self-creating.** `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` run before
+  every connection's real work (inside `_connect()`), rather than as a separate migration step or a
+  startup hook. Avoids a race between the `api` and `worker` containers over which one creates the table
+  first, at the cost of two cheap no-op DDL statements per call once the table already exists.
+- **One connection per call, no pool.** Simplest thing that works for this pass's scan volume - revisit
+  with a real `asyncpg` pool if write volume grows enough for per-call connection overhead to matter.
+- **Recording never breaks the scan.** `record_scan` catches its own exceptions and logs (via the stdlib
+  `logging` module) rather than raising - a Postgres hiccup should not turn a successful scan into a
+  failed API response. This is also why `record_scan` is fire-and-forget: nothing downstream depends on
+  the write having succeeded.
+- **Async task testing note**: calling a Celery task directly (`scan_file_task(...)`) rather than via
+  `.delay()` or `.apply(...)` leaves `self.request.id` as `None` (no real request context is built), which
+  `record_scan` would then fail to use as a UUID - caught and logged, not raised, but it does mean the
+  scan silently isn't recorded. `api/tests/test_tasks.py` uses `.apply(args=...)` specifically to get a
+  real request id and exercise this properly.
 
 ## Deployment (`deploy/`)
 
@@ -231,8 +267,9 @@ shared between `api/main.py` and `api/tasks.py`, so the two don't drift.
 - **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`.
 - **`worker`** — the *same image* as `api` (same `api.Dockerfile`), just runs
   `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
-- **`postgres`** (16-alpine, port 5432) — both Argus's own eventual metadata store and, in dev, a
-  convenient target to scan against via `/scan/db`.
+- **`postgres`** (16-alpine, port 5432) — both Argus's own metadata store (the `scan_history` table) and,
+  in dev, a convenient target to scan against via `/scan/db`. The same instance serves both roles in this
+  compose file; nothing stops pointing `DATABASE_URL` at a separate instance in a real deployment.
 - **`redis`** (7-alpine, port 6379) — Celery's broker and result backend (previously provisioned but
   unused; wired up as of the async-scanning work).
 
@@ -276,6 +313,8 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 - **A healthcare-specific detector.** `healthcare.yaml` can't meaningfully differ from `default.yaml`
   until there's a healthcare-specific data type (e.g. a medical record number) to give it something to
   differentiate on.
-- **Durable job history.** Celery results live in Redis with a 24h TTL. A Postgres-backed audit trail of
-  past scans (matching the original "PostgreSQL metadata store" stack decision) doesn't exist yet.
+- **Connection pooling for scan history writes.** `api/history.py` opens a fresh Postgres connection per
+  call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
+- **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -
+  no TTL, no archival, no delete endpoint.
 - **Dashboard.** The React + Tailwind admin UI (`dashboard/`) hasn't been started.
