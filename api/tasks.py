@@ -22,8 +22,8 @@ celery_app.conf.update(
 )
 
 
-def _classify(matches: Sequence[Match]) -> Tuple[List[Tier], Tier]:
-    tiers = classify_matches(matches)
+def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches, policy=policy)
     return tiers, overall_tier(tiers)
 
 
@@ -42,7 +42,7 @@ def _match_dicts(matches: Sequence[Match], tiers: Sequence[Tier]) -> List[Dict[s
 
 
 @celery_app.task(name="argus.scan_file")
-def scan_file_task(filename: str, content_b64: str) -> Dict[str, Any]:
+def scan_file_task(filename: str, content_b64: str, policy: str = "default") -> Dict[str, Any]:
     content = base64.b64decode(content_b64)
     try:
         text = file_connector.extract_text(filename, content)
@@ -50,16 +50,19 @@ def scan_file_task(filename: str, content_b64: str) -> Dict[str, Any]:
         return {"error": str(exc)}
 
     matches = detect_all(text)
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return {
         "filename": filename,
+        "policy": policy,
         "classification": overall.value,
         "matches": _match_dicts(matches, tiers),
     }
 
 
 @celery_app.task(name="argus.scan_db")
-def scan_db_task(dsn: str, table: str, columns: Optional[List[str]], limit: int) -> Dict[str, Any]:
+def scan_db_task(
+    dsn: str, table: str, columns: Optional[List[str]], limit: int, policy: str = "default"
+) -> Dict[str, Any]:
     try:
         db_connector.validate_identifier(table)
         for column in columns or []:
@@ -82,11 +85,12 @@ def scan_db_task(dsn: str, table: str, columns: Optional[List[str]], limit: int)
         finally:
             await conn.close()
 
-        tiers, overall = _classify(matches)
+        tiers, overall = _classify(matches, policy)
         return {
             "table": table,
             "columns": result_columns,
             "rows_scanned": rows_scanned,
+            "policy": policy,
             "classification": overall.value,
             "matches": _match_dicts(matches, tiers),
         }
@@ -95,24 +99,25 @@ def scan_db_task(dsn: str, table: str, columns: Optional[List[str]], limit: int)
 
 
 @celery_app.task(name="argus.scan_s3")
-def scan_s3_task(bucket: str, key: str) -> Dict[str, Any]:
+def scan_s3_task(bucket: str, key: str, policy: str = "default") -> Dict[str, Any]:
     try:
         text = s3_connector.fetch_object_text(bucket, key, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME)
     except ValueError as exc:
         return {"error": str(exc)}
 
     matches = detect_all(text)
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return {
         "bucket": bucket,
         "key": key,
+        "policy": policy,
         "classification": overall.value,
         "matches": _match_dicts(matches, tiers),
     }
 
 
 @celery_app.task(name="argus.scan_s3_prefix")
-def scan_s3_prefix_task(bucket: str, prefix: str, max_objects: int) -> Dict[str, Any]:
+def scan_s3_prefix_task(bucket: str, prefix: str, max_objects: int, policy: str = "default") -> Dict[str, Any]:
     try:
         result = s3_connector.scan_prefix(
             bucket, prefix, max_objects=max_objects, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME
@@ -121,10 +126,11 @@ def scan_s3_prefix_task(bucket: str, prefix: str, max_objects: int) -> Dict[str,
         return {"error": str(exc)}
 
     matches = result["matches"]
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return {
         "bucket": bucket,
         "prefix": prefix,
+        "policy": policy,
         "classification": overall.value,
         "scanned_keys": result["scanned_keys"],
         "skipped": result["skipped"],

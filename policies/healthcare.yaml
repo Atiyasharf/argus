@@ -1,0 +1,14 @@
+name: healthcare
+description: >
+  Placeholder policy pack for healthcare. Currently identical to `default`:
+  Argus has no healthcare-specific detector yet (e.g. a medical record
+  number / patient ID), so there is nothing healthcare-specific to
+  differentiate on. This pack exists so the selection mechanism and file
+  naming convention are already in place - revisit and actually
+  differentiate it once a healthcare-specific detector exists.
+
+tiers:
+  CNIC: restricted
+  IBAN_PK: restricted
+  NTN: confidential
+  MOBILE_PK: internal

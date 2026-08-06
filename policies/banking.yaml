@@ -1,0 +1,17 @@
+name: banking
+description: >
+  Illustrative policy pack for banking/financial services. NOT sourced from
+  SBP prudential regulations or any official banking compliance framework -
+  reasoned from how each data type is typically used in a banking KYC/AML
+  context, and should be reviewed by someone with actual regulatory
+  expertise before being relied on for real compliance decisions.
+
+tiers:
+  CNIC: restricted          # core KYC identity document, same as default
+  IBAN_PK: restricted        # direct account access, same as default
+  NTN: restricted            # elevated from default's `confidential`: business-account
+                              # KYC ties NTN directly to the account holder's tax identity,
+                              # a more exploitable link than a generic business listing
+  MOBILE_PK: confidential    # elevated from default's `internal`: the SMS-banking/OTP
+                              # channel, so a compromised number tied to an account is a
+                              # fraud vector (SIM-swap attacks), not just contact info

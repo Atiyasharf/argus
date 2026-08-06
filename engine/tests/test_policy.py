@@ -45,3 +45,39 @@ def test_overall_tier_of_empty_list_is_public():
 def test_unknown_policy_pack_raises():
     with pytest.raises(ValueError, match="Unknown policy pack"):
         load_policy_pack("does-not-exist")
+
+
+@pytest.mark.parametrize("pack_name", ["banking", "telecom", "government", "healthcare"])
+def test_industry_packs_load_and_cover_every_detector(pack_name):
+    pack = load_policy_pack(pack_name)
+    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK"}
+
+
+def test_banking_pack_elevates_ntn_and_mobile_above_default():
+    banking = load_policy_pack("banking")
+    default = load_policy_pack("default")
+    assert banking["NTN"] == Tier.RESTRICTED
+    assert default["NTN"] == Tier.CONFIDENTIAL
+    assert banking["MOBILE_PK"] == Tier.CONFIDENTIAL
+    assert default["MOBILE_PK"] == Tier.INTERNAL
+
+
+def test_telecom_pack_elevates_mobile_to_restricted():
+    telecom = load_policy_pack("telecom")
+    assert telecom["MOBILE_PK"] == Tier.RESTRICTED
+    assert telecom["NTN"] == Tier.INTERNAL
+
+
+def test_government_pack_elevates_ntn_to_restricted():
+    government = load_policy_pack("government")
+    assert government["NTN"] == Tier.RESTRICTED
+
+
+def test_healthcare_pack_currently_mirrors_default():
+    assert load_policy_pack("healthcare") == load_policy_pack("default")
+
+
+def test_classify_matches_respects_selected_policy():
+    mobile_match = _match("MOBILE_PK")
+    assert classify_matches([mobile_match], policy="default") == [Tier.INTERNAL]
+    assert classify_matches([mobile_match], policy="telecom") == [Tier.RESTRICTED]

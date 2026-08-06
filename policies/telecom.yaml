@@ -1,0 +1,20 @@
+name: telecom
+description: >
+  Illustrative policy pack for telecom/mobile operators. NOT sourced from PTA
+  regulations or any official telecom compliance framework - reasoned from
+  how each data type relates to a telecom subscriber record, and should be
+  reviewed by someone with actual regulatory expertise before being relied
+  on for real compliance decisions.
+
+tiers:
+  CNIC: restricted        # PTA requires CNIC verification/biometric linkage for SIM
+                            # registration - core compliance data, same as default
+  IBAN_PK: restricted      # relevant for mobile-wallet/branchless-banking add-ons but
+                            # not core telecom data; kept at default's tier
+  NTN: internal             # lowered from default's `confidential`: NTN mostly matters
+                            # for corporate/B2B telecom accounts, not the mass-market
+                            # subscriber base this pack is mainly reasoning about
+  MOBILE_PK: restricted     # elevated from default's `internal`: the mobile number IS
+                              # the core subscriber identifier here (analogous to what
+                              # CNIC is for government), directly tied to the CNIC-linked
+                              # SIM registration record - not just a contact number

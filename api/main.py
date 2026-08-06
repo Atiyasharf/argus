@@ -13,7 +13,7 @@ from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
 from engine.detectors.base import Match
-from engine.policy import Tier, classify_matches, overall_tier
+from engine.policy import Tier, classify_matches, load_policy_pack, overall_tier
 
 app = FastAPI(title="Argus", description="Sensitive data classification engine")
 
@@ -37,12 +37,14 @@ class MatchResponse(BaseModel):
 
 
 class ScanResponse(BaseModel):
+    policy: str
     classification: str
     matches: List[MatchResponse]
 
 
 class FileScanResponse(BaseModel):
     filename: str
+    policy: str
     classification: str
     matches: List[MatchResponse]
 
@@ -55,6 +57,7 @@ class S3ScanRequest(BaseModel):
 class S3ScanResponse(BaseModel):
     bucket: str
     key: str
+    policy: str
     classification: str
     matches: List[MatchResponse]
 
@@ -81,6 +84,7 @@ class DbScanResponse(BaseModel):
     table: str
     columns: List[str]
     rows_scanned: int
+    policy: str
     classification: str
     matches: List[DbMatchResponse]
 
@@ -95,9 +99,17 @@ class JobStatusResponse(BaseModel):
     result: Optional[dict] = None
 
 
-def _classify(matches: Sequence[Match]) -> Tuple[List[Tier], Tier]:
-    tiers = classify_matches(matches)
+def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches, policy=policy)
     return tiers, overall_tier(tiers)
+
+
+def _validate_policy(policy: str) -> None:
+    """Fail fast on an unknown policy pack name, before doing any scan work."""
+    try:
+        load_policy_pack(policy)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/health")
@@ -106,10 +118,12 @@ def health() -> dict:
 
 
 @app.post("/scan", response_model=ScanResponse)
-def scan(request: ScanRequest) -> ScanResponse:
+def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
+    _validate_policy(policy)
     matches = detect_all(request.text)
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return ScanResponse(
+        policy=policy,
         classification=overall.value,
         matches=[
             MatchResponse(
@@ -126,7 +140,8 @@ def scan(request: ScanRequest) -> ScanResponse:
 
 
 @app.post("/scan/file", response_model=FileScanResponse)
-async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
+async def scan_file(file: UploadFile = File(...), policy: str = "default") -> FileScanResponse:
+    _validate_policy(policy)
     content = await file.read()
     try:
         text = file_connector.extract_text(file.filename or "", content)
@@ -134,9 +149,10 @@ async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
         raise HTTPException(status_code=400, detail=str(exc))
 
     matches = detect_all(text)
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return FileScanResponse(
         filename=file.filename or "",
+        policy=policy,
         classification=overall.value,
         matches=[
             MatchResponse(
@@ -153,23 +169,25 @@ async def scan_file(file: UploadFile = File(...)) -> FileScanResponse:
 
 
 @app.post("/scan/file/async", response_model=JobResponse)
-async def scan_file_async(file: UploadFile = File(...)) -> JobResponse:
+async def scan_file_async(file: UploadFile = File(...), policy: str = "default") -> JobResponse:
     content = await file.read()
     if len(content) > MAX_ASYNC_FILE_BYTES:
         raise HTTPException(
             status_code=400,
             detail=f"File is {len(content)} bytes, exceeds the {MAX_ASYNC_FILE_BYTES}-byte async scan limit",
         )
+    _validate_policy(policy)
     content_b64 = base64.b64encode(content).decode("ascii")
-    task = scan_file_task.delay(file.filename or "", content_b64)
+    task = scan_file_task.delay(file.filename or "", content_b64, policy)
     return JobResponse(job_id=task.id)
 
 
 @app.post("/scan/s3", response_model=S3ScanResponse)
-def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
+def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
     # Deliberately a sync `def`, not `async def`: boto3 is a blocking client, and FastAPI
     # runs sync path operations in a threadpool automatically, so this can't stall the
     # event loop the way an `await`-free blocking call inside `async def` would.
+    _validate_policy(policy)
     try:
         text = s3_connector.fetch_object_text(
             request.bucket, request.key, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME
@@ -178,10 +196,11 @@ def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
         raise HTTPException(status_code=400, detail=str(exc))
 
     matches = detect_all(text)
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return S3ScanResponse(
         bucket=request.bucket,
         key=request.key,
+        policy=policy,
         classification=overall.value,
         matches=[
             MatchResponse(
@@ -198,27 +217,30 @@ def scan_s3(request: S3ScanRequest) -> S3ScanResponse:
 
 
 @app.post("/scan/s3/async", response_model=JobResponse)
-def scan_s3_async(request: S3ScanRequest) -> JobResponse:
-    task = scan_s3_task.delay(request.bucket, request.key)
+def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
+    _validate_policy(policy)
+    task = scan_s3_task.delay(request.bucket, request.key, policy)
     return JobResponse(job_id=task.id)
 
 
 @app.post("/scan/s3/prefix/async", response_model=JobResponse)
-def scan_s3_prefix_async(request: S3PrefixScanRequest) -> JobResponse:
+def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") -> JobResponse:
     # Async only: scanning a whole prefix is exactly the kind of work the queue
     # exists for, and /scan/s3 stays simple for the single-object case.
-    task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects)
+    _validate_policy(policy)
+    task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects, policy)
     return JobResponse(job_id=task.id)
 
 
 @app.post("/scan/db", response_model=DbScanResponse)
-async def scan_db(request: DbScanRequest) -> DbScanResponse:
+async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResponse:
     try:
         db_connector.validate_identifier(request.table)
         for column in request.columns or []:
             db_connector.validate_identifier(column)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    _validate_policy(policy)
 
     try:
         conn = await asyncpg.connect(request.dsn)
@@ -236,11 +258,12 @@ async def scan_db(request: DbScanRequest) -> DbScanResponse:
     finally:
         await conn.close()
 
-    tiers, overall = _classify(matches)
+    tiers, overall = _classify(matches, policy)
     return DbScanResponse(
         table=request.table,
         columns=columns,
         rows_scanned=rows_scanned,
+        policy=policy,
         classification=overall.value,
         matches=[
             DbMatchResponse(
@@ -259,15 +282,16 @@ async def scan_db(request: DbScanRequest) -> DbScanResponse:
 
 
 @app.post("/scan/db/async", response_model=JobResponse)
-async def scan_db_async(request: DbScanRequest) -> JobResponse:
+async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobResponse:
     try:
         db_connector.validate_identifier(request.table)
         for column in request.columns or []:
             db_connector.validate_identifier(column)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    _validate_policy(policy)
 
-    task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit)
+    task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit, policy)
     return JobResponse(job_id=task.id)
 
 

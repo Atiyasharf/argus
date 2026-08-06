@@ -1,0 +1,17 @@
+name: government
+description: >
+  Illustrative policy pack for government bodies. NOT sourced from an
+  official Pakistani government data-classification framework - reasoned
+  from how each data type relates to government recordkeeping, and should
+  be reviewed by someone with actual regulatory expertise before being
+  relied on for real compliance decisions.
+
+tiers:
+  CNIC: restricted      # core government-issued national identity document, same as default
+  IBAN_PK: restricted    # still highly sensitive financial data regardless of context
+  NTN: restricted        # elevated from default's `confidential`: FBR is itself a
+                          # government body, so in a government context NTN is tied
+                          # directly to citizen/entity tax records, not generic business info
+  MOBILE_PK: internal    # not especially elevated in a generic government context
+                          # (unlike telecom, where it's the core subscriber identifier);
+                          # same as default

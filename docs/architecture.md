@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `7dd2bec`.
+Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `c0481ef`.
 
 ## Overview
 
@@ -45,7 +45,9 @@ api/
   config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL)
   tests/
 policies/
-  default.yaml      the only pack that exists today
+  default.yaml      baseline pack, used when no `policy` query param is given
+  banking.yaml, telecom.yaml, government.yaml, healthcare.yaml
+                    illustrative industry packs - see policies/README.md
 deploy/
   docker-compose.dev.yml   api + worker + postgres + redis
   api.Dockerfile           shared image for both api and worker (different command)
@@ -145,11 +147,24 @@ tiers:
 - `overall_tier(tiers) -> Tier` — the document-level rollup: the single highest tier among all matches,
   or `public` if there were none.
 
-Only one pack (`default`) exists today. The pack format is designed to support one file per industry
-(banking, telecom, healthcare, government) in `policies/`, but the API does not yet expose a way to
-select anything other than `default`.
+Five packs exist: `default`, and four industry packs (`banking`, `telecom`, `government`, `healthcare`)
+under `policies/`. **The industry packs are illustrative** — reasoned from how each data type is
+typically used in that industry (e.g. `telecom.yaml` elevates `MOBILE_PK` to `restricted` since the
+mobile number *is* the core subscriber identifier there, not just contact info), but not sourced from
+any actual regulatory text (SBP, PTA, FBR, or otherwise). Every industry pack's YAML file documents this
+in its `description` and per-tier comments. `healthcare.yaml` currently mirrors `default.yaml` exactly,
+since there's no healthcare-specific detector yet to differentiate on. See `policies/README.md`.
+
+Any scan endpoint accepts an optional `?policy=<name>` query parameter (defaults to `default`); an
+unrecognized name returns a 400 before any scan work happens (`_validate_policy` in `api/main.py`, called
+up front by every endpoint — including async ones, before `.delay()`, so a bad name never reaches the
+queue). Every scan response includes a `policy` field naming which pack was actually applied, so a
+response is self-describing even if the caller didn't specify one explicitly.
 
 ## API (`api/main.py`)
+
+Every endpoint below except `GET /health` and `GET /jobs/{id}` also accepts an optional `?policy=<name>`
+query parameter (see [Policy engine](#policy-engine-enginepolicy)).
 
 | Endpoint | Input | Behavior |
 |---|---|---|
@@ -255,9 +270,12 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 
 ## Not yet built
 
-- **Additional policy packs.** `policies/default.yaml` is the only pack; banking/telecom/healthcare/
-  government packs (per the original repo structure) don't exist yet, and there's no API-level way to
-  select a non-default pack even once they do.
+- **Real regulatory input on the industry policy packs.** The banking/telecom/government tier differences
+  are reasoned, not sourced from actual SBP/PTA/FBR compliance text — see the caveat in each pack's YAML
+  and in `policies/README.md`.
+- **A healthcare-specific detector.** `healthcare.yaml` can't meaningfully differ from `default.yaml`
+  until there's a healthcare-specific data type (e.g. a medical record number) to give it something to
+  differentiate on.
 - **Durable job history.** Celery results live in Redis with a 24h TTL. A Postgres-backed audit trail of
   past scans (matching the original "PostgreSQL metadata store" stack decision) doesn't exist yet.
 - **Dashboard.** The React + Tailwind admin UI (`dashboard/`) hasn't been started.
