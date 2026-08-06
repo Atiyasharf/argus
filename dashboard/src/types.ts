@@ -13,6 +13,8 @@ export interface Match {
   end: number
   confidence: Confidence
   sensitivity: Sensitivity
+  column?: string
+  row?: number
 }
 
 export interface ScanResult {
@@ -21,6 +23,11 @@ export interface ScanResult {
   classification: Sensitivity
   matches: Match[]
   filename?: string
+  table?: string
+  columns?: string[]
+  rows_scanned?: number
+  bucket?: string
+  key?: string
 }
 
 /** Matches as persisted in scan history never carry the matched value itself -

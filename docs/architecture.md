@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `ffecaf4`.
+commit `dd438fd`.
 
 ## Overview
 
@@ -289,11 +289,18 @@ A React 19 + TypeScript + Tailwind v4 admin UI, built with Vite and routed clien
 v7→v8, and using `react-router-dom` at the time this was built pulled in a range of packages with a known
 CVE). Three views:
 
-- **New scan** (`/`) — paste text or upload a `.txt`/`.csv` file, pick a policy pack, submit. Calls the
-  *synchronous* endpoints (`POST /scan`, `POST /scan/file`) directly and renders the result inline -
-  no job polling, since these are the fast paths. DB and S3 scanning are deliberately **not** in this UI
-  yet: both need credentials (a DSN, or server-side S3 config) and putting that in a browser form deserves
-  more thought than this pass gave it. Use the API directly for those.
+- **New scan** (`/`) — a four-way tab (Text / File / Database / S3), pick a policy pack, submit. All four
+  call the *synchronous* endpoints (`POST /scan`, `/scan/file`, `/scan/db`, `/scan/s3`) directly and
+  render the result inline - no job polling, since these are the fast paths. Whole-bucket/prefix S3
+  scanning has no sync endpoint to call (see the [API table](#api-apimainpy) above) and async job
+  submission/polling isn't in the UI at all yet - both are still API-only.
+  - The **Database** tab's connection-string field is `type="password"` (masked) with `autoComplete="off"`
+    - it's sent as-is to `POST /scan/db` for that one request and is never written to `scan_history`
+    (the backend's `source` metadata for a DB scan is `{table, columns, rows_scanned}` - no DSN) or stored
+    anywhere in the browser beyond the component's own state.
+  - The **S3** tab only needs `bucket`/`key` - no credentials ever pass through the browser at all, since
+    S3 auth is server-side config (see [Connectors](#connectors-engineconnectors) above), which is why S3
+    was the easier of the two to add.
 - **History** (`/scans`) — lists `GET /scans`, filterable by scan type.
 - **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
   table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
@@ -306,13 +313,14 @@ to `index.html` for any other path, so client-side routes like `/scans/abc123` d
 refresh. For local `npm run dev`, `vite.config.ts`'s dev-server proxy does the same thing against
 `localhost:8000`, so the frontend code never needs to know which mode it's running in.
 
-**What's not verified**: no browser/screenshot tooling was available while building this, so every check
-was HTTP-level - `npm run build` (TypeScript compiles, Vite bundles cleanly), `oxlint` (clean), and manual
-`curl`-equivalent requests through the actual running `dashboard` container reproducing exactly what each
-page's code calls (submit a text scan, submit a file scan, list history, fetch a detail record) and
-confirming the responses match what each component expects. The pages have **not** been visually
-confirmed to render correctly in an actual browser - if something looks broken (layout, missing style,
-a click that doesn't do what it should), that class of bug wouldn't have been caught here.
+**Verification history**: the New Scan/History pages were initially checked HTTP-level only (build/lint
+clean, the exact API calls each page makes exercised directly against the real container) with no way to
+visually confirm rendering - no browser/screenshot tool was available. The user then checked it in an
+actual browser and confirmed the full flow (submit → see results → find it in history) worked correctly.
+The Database and S3 tabs added later followed the same HTTP-level verification pattern (including
+confirming, via a direct Node check, that `JSON.stringify` correctly omits blank optional fields like
+`limit` rather than sending them as `null`, which the API would reject) but have **not yet** been
+separately confirmed in a live browser the way the original three views were.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast
@@ -376,12 +384,9 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
 - **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -
   no TTL, no archival, no delete endpoint.
-- **DB and S3 scanning from the dashboard.** The UI only covers text and file scans; submitting a DB or
-  S3 scan still requires calling the API directly - putting a DSN or bucket/key form in a browser wants
-  more thought about how those credentials should flow first.
-- **Async job submission/polling from the dashboard.** The UI always uses the sync endpoints; there's no
-  "submit and watch a job finish" view for large file scans yet.
-- **Browser verification of the dashboard.** Every check on it was HTTP-level (build succeeds, lint is
-  clean, the API calls each page makes were exercised directly and returned what the code expects) - no
-  tool was available to actually load a page and look at it. Layout/rendering bugs wouldn't have been
-  caught by any of this.
+- **Whole-bucket/prefix S3 scanning and async job submission/polling from the dashboard.** The New Scan
+  page only covers the four sync endpoints; there's no "submit and watch a job finish" view, and prefix
+  scanning has no sync endpoint to put behind a simple form in the first place.
+- **Browser verification of the Database/S3 tabs specifically.** Confirmed at the HTTP level (including
+  the request-body edge case around blank optional fields), but not yet visually confirmed in a live
+  browser the way the original New Scan/History views were.

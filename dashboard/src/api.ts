@@ -36,6 +36,30 @@ export function submitFileScan(file: File, policy: string): Promise<ScanResult> 
   })
 }
 
+export function submitDbScan(
+  params: { dsn: string; table: string; columns?: string[]; limit?: number },
+  policy: string,
+): Promise<ScanResult> {
+  return request<ScanResult>(`/scan/db?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dsn: params.dsn,
+      table: params.table,
+      columns: params.columns && params.columns.length > 0 ? params.columns : undefined,
+      limit: params.limit,
+    }),
+  })
+}
+
+export function submitS3Scan(bucket: string, key: string, policy: string): Promise<ScanResult> {
+  return request<ScanResult>(`/scan/s3?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket, key }),
+  })
+}
+
 export function listScans(options: { limit?: number; scanType?: ScanType | 'all' } = {}): Promise<ScanHistorySummary[]> {
   const params = new URLSearchParams()
   params.set('limit', String(options.limit ?? 50))
