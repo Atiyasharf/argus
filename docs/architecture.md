@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `8f6e7db`.
+commit `f64cb8d`.
 
 ## Overview
 
@@ -289,18 +289,29 @@ A React 19 + TypeScript + Tailwind v4 admin UI, built with Vite and routed clien
 v7→v8, and using `react-router-dom` at the time this was built pulled in a range of packages with a known
 CVE). Three views:
 
-- **New scan** (`/`) — a four-way tab (Text / File / Database / S3), pick a policy pack, submit. All four
-  call the *synchronous* endpoints (`POST /scan`, `/scan/file`, `/scan/db`, `/scan/s3`) directly and
-  render the result inline - no job polling, since these are the fast paths. Whole-bucket/prefix S3
-  scanning has no sync endpoint to call (see the [API table](#api-apimainpy) above) and async job
-  submission/polling isn't in the UI at all yet - both are still API-only.
+- **New scan** (`/`) — a five-way tab (Text / File / Database / S3 / S3 Prefix), pick a policy pack,
+  submit.
+  - **Text** always runs synchronously (`POST /scan`) - no async endpoint exists for it, since it's pure
+    regex with no I/O to hide behind a queue.
+  - **File / Database / S3** default to the *synchronous* endpoints and render the result inline, but each
+    has a "Run in background" checkbox that switches to the matching `/async` endpoint instead. When
+    checked, the page submits, gets a `job_id` back, and polls `GET /jobs/{job_id}` (every 800ms, 2-minute
+    timeout) until it resolves - the submit button's label tracks the live status
+    (`Waiting for job… (started)`) while this happens. A `result.error` string inside a `"success"` job
+    (the task-ran-fine-but-the-scan-itself-failed case - see [Known behaviors](#known-behaviors)) is
+    surfaced through the same error UI as a synchronous 400, not treated as a separate case.
+  - **S3 Prefix** is always async - there's no sync endpoint for it to fall back to - and has no toggle to
+    show. Its result includes `scanned_keys`, `skipped` (an expandable list of which objects were skipped
+    and why), and a `truncated` warning when the prefix had more objects than the cap allowed; the matches
+    table's existing `key` column (already built for history detail) shows which object each match came
+    from.
   - The **Database** tab's connection-string field is `type="password"` (masked) with `autoComplete="off"`
-    - it's sent as-is to `POST /scan/db` for that one request and is never written to `scan_history`
-    (the backend's `source` metadata for a DB scan is `{table, columns, rows_scanned}` - no DSN) or stored
+    - it's sent as-is to the API for that one request and is never written to `scan_history` (the
+    backend's `source` metadata for a DB scan is `{table, columns, rows_scanned}` - no DSN) or stored
     anywhere in the browser beyond the component's own state.
-  - The **S3** tab only needs `bucket`/`key` - no credentials ever pass through the browser at all, since
-    S3 auth is server-side config (see [Connectors](#connectors-engineconnectors) above), which is why S3
-    was the easier of the two to add.
+  - The **S3** tabs only need `bucket`/`key` (or `bucket`/`prefix`) - no credentials ever pass through the
+    browser at all, since S3 auth is server-side config (see [Connectors](#connectors-engineconnectors)
+    above).
 - **History** (`/scans`) — lists `GET /scans`, filterable by scan type.
 - **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
   table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
@@ -313,14 +324,16 @@ to `index.html` for any other path, so client-side routes like `/scans/abc123` d
 refresh. For local `npm run dev`, `vite.config.ts`'s dev-server proxy does the same thing against
 `localhost:8000`, so the frontend code never needs to know which mode it's running in.
 
-**Verification history**: the New Scan/History pages were initially checked HTTP-level only (build/lint
-clean, the exact API calls each page makes exercised directly against the real container) with no way to
-visually confirm rendering - no browser/screenshot tool was available. The user then checked it in an
-actual browser and confirmed the full flow (submit → see results → find it in history) worked correctly.
-The Database and S3 tabs added later followed the same HTTP-level verification pattern (including
-confirming, via a direct Node check, that `JSON.stringify` correctly omits blank optional fields like
-`limit` rather than sending them as `null`, which the API would reject) but have **not yet** been
-separately confirmed in a live browser the way the original three views were.
+**Verification history**: every addition to this dashboard has followed the same two-step pattern, since
+no browser/screenshot tool is available while building it - first exercise the exact API calls each page
+makes directly against the real running containers (build/lint clean, requests reproducing precisely what
+the UI code sends, responses matching what the components expect), then have the user confirm it visually
+in an actual browser afterward. The original three views (New Scan text/file, History, History detail)
+and the Database/S3 single-object tabs have both been through this full cycle and are browser-confirmed.
+The async "run in background" toggle and the S3 Prefix tab were HTTP-level verified the same way -
+including a real round trip through a live Celery worker (submit → poll → resolved job, `scan_id`
+matching `job_id`) and a real prefix scan against mixed content (skip-on-error, `key`-tagged matches) -
+but have **not yet** been separately confirmed in a live browser.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast
@@ -384,9 +397,9 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
 - **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -
   no TTL, no archival, no delete endpoint.
-- **Whole-bucket/prefix S3 scanning and async job submission/polling from the dashboard.** The New Scan
-  page only covers the four sync endpoints; there's no "submit and watch a job finish" view, and prefix
-  scanning has no sync endpoint to put behind a simple form in the first place.
-- **Browser verification of the Database/S3 tabs specifically.** Confirmed at the HTTP level (including
-  the request-body edge case around blank optional fields), but not yet visually confirmed in a live
-  browser the way the original New Scan/History views were.
+- **Browser verification of the async toggle and S3 Prefix tab.** Confirmed at the HTTP level, including
+  a real round trip through a live Celery worker and a real prefix scan with mixed content, but not yet
+  visually confirmed in a live browser the way the rest of the dashboard has been.
+- **A jobs list/history view.** Once a background job resolves it's already visible via `GET /scans`
+  (same `scan_id`/`job_id`), but there's no dedicated "in-flight and recent jobs" view - the New Scan page
+  only tracks whichever single job it just submitted, and navigating away loses that.

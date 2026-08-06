@@ -1,20 +1,40 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError, submitDbScan, submitFileScan, submitS3Scan, submitTextScan } from '../api'
+import {
+  ApiError,
+  getJob,
+  submitDbScan,
+  submitDbScanAsync,
+  submitFileScan,
+  submitFileScanAsync,
+  submitS3PrefixScan,
+  submitS3Scan,
+  submitS3ScanAsync,
+  submitTextScan,
+} from '../api'
 import { POLICIES, type PolicyName, type ScanResult } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 import MatchesTable from '../components/MatchesTable'
 
-type Mode = 'text' | 'file' | 'db' | 's3'
+type Mode = 'text' | 'file' | 'db' | 's3' | 's3prefix'
 
-const MODES: Mode[] = ['text', 'file', 'db', 's3']
+const MODES: Mode[] = ['text', 'file', 'db', 's3', 's3prefix']
 
 const MODE_LABELS: Record<Mode, string> = {
   text: 'Text',
   file: 'File',
   db: 'Database',
   s3: 'S3',
+  s3prefix: 'S3 Prefix',
 }
+
+// s3prefix has no sync endpoint at all - listing+scanning N objects is exactly
+// the kind of work the job queue exists for - so it's always async and has
+// no "run in background" toggle to show.
+const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
+
+const JOB_POLL_INTERVAL_MS = 800
+const JOB_POLL_TIMEOUT_MS = 120_000
 
 function describeSource(result: ScanResult): string | null {
   if (result.filename) return result.filename
@@ -22,12 +42,39 @@ function describeSource(result: ScanResult): string | null {
     return `table: ${result.table}${result.rows_scanned !== undefined ? ` (${result.rows_scanned} rows scanned)` : ''}`
   }
   if (result.bucket && result.key) return `s3://${result.bucket}/${result.key}`
+  if (result.bucket && result.prefix !== undefined) return `s3://${result.bucket}/${result.prefix}*`
   return null
+}
+
+async function waitForJob(jobId: string, onStatus: (status: string) => void): Promise<ScanResult> {
+  const deadline = Date.now() + JOB_POLL_TIMEOUT_MS
+  while (true) {
+    const job = await getJob(jobId)
+    onStatus(job.status)
+
+    if (job.status === 'success') {
+      const jobResult = job.result
+      if (jobResult && typeof (jobResult as { error?: unknown }).error === 'string') {
+        // The task ran to completion but caught an expected failure (bad DSN,
+        // missing S3 key, ...) - surface it the same way a sync 400 would be.
+        throw new ApiError((jobResult as { error: string }).error)
+      }
+      return jobResult as ScanResult
+    }
+    if (job.status === 'failure') {
+      throw new ApiError('The background job failed unexpectedly.')
+    }
+    if (Date.now() > deadline) {
+      throw new ApiError('Timed out waiting for the background job to finish.')
+    }
+    await new Promise((resolve) => setTimeout(resolve, JOB_POLL_INTERVAL_MS))
+  }
 }
 
 export default function NewScanPage() {
   const [mode, setMode] = useState<Mode>('text')
   const [policy, setPolicy] = useState<PolicyName>('default')
+  const [runAsync, setRunAsync] = useState(false)
 
   const [text, setText] = useState('')
   const [file, setFile] = useState<File | null>(null)
@@ -39,8 +86,11 @@ export default function NewScanPage() {
 
   const [bucket, setBucket] = useState('')
   const [objectKey, setObjectKey] = useState('')
+  const [prefix, setPrefix] = useState('')
+  const [maxObjects, setMaxObjects] = useState('')
 
   const [submitting, setSubmitting] = useState(false)
+  const [jobStatus, setJobStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ScanResult | null>(null)
 
@@ -51,35 +101,56 @@ export default function NewScanPage() {
         ? file !== null
         : mode === 'db'
           ? dsn.trim().length > 0 && table.trim().length > 0
-          : bucket.trim().length > 0 && objectKey.trim().length > 0
+          : mode === 's3'
+            ? bucket.trim().length > 0 && objectKey.trim().length > 0
+            : bucket.trim().length > 0
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!canSubmit || submitting) return
     setSubmitting(true)
+    setJobStatus(null)
     setError(null)
     setResult(null)
     try {
-      let scan: ScanResult
-      if (mode === 'text') {
-        scan = await submitTextScan(text, policy)
-      } else if (mode === 'file') {
-        scan = await submitFileScan(file!, policy)
-      } else if (mode === 'db') {
-        const parsedColumns = columns
-          .split(',')
-          .map((c) => c.trim())
-          .filter(Boolean)
-        const parsedLimit = limit.trim() ? Number(limit) : undefined
-        scan = await submitDbScan({ dsn, table, columns: parsedColumns, limit: parsedLimit }, policy)
+      const parsedColumns = columns
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean)
+      const parsedLimit = limit.trim() ? Number(limit) : undefined
+
+      if (mode === 's3prefix') {
+        const { job_id } = await submitS3PrefixScan(
+          bucket,
+          prefix,
+          maxObjects.trim() ? Number(maxObjects) : undefined,
+          policy,
+        )
+        setResult(await waitForJob(job_id, setJobStatus))
+      } else if (mode !== 'text' && runAsync) {
+        const { job_id } =
+          mode === 'file'
+            ? await submitFileScanAsync(file!, policy)
+            : mode === 'db'
+              ? await submitDbScanAsync({ dsn, table, columns: parsedColumns, limit: parsedLimit }, policy)
+              : await submitS3ScanAsync(bucket, objectKey, policy)
+        setResult(await waitForJob(job_id, setJobStatus))
       } else {
-        scan = await submitS3Scan(bucket, objectKey, policy)
+        const scan =
+          mode === 'text'
+            ? await submitTextScan(text, policy)
+            : mode === 'file'
+              ? await submitFileScan(file!, policy)
+              : mode === 'db'
+                ? await submitDbScan({ dsn, table, columns: parsedColumns, limit: parsedLimit }, policy)
+                : await submitS3Scan(bucket, objectKey, policy)
+        setResult(scan)
       }
-      setResult(scan)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Something went wrong submitting the scan.')
     } finally {
       setSubmitting(false)
+      setJobStatus(null)
     }
   }
 
@@ -90,8 +161,9 @@ export default function NewScanPage() {
       <div>
         <h1 className="text-xl font-bold text-[var(--ink)]">New scan</h1>
         <p className="mt-1 text-sm text-[var(--ink-muted)]">
-          Scan text, a file, a database table, or a single S3 object. Whole-bucket/prefix S3 scanning and
-          async job submission aren't in the UI yet — see <code>docs/architecture.md</code>.
+          Scan text, a file, a database table, a single S3 object, or a whole S3 prefix. File/Database/S3
+          scans can run in the background; text and prefix scans always run inline or in the background
+          respectively, matching what the API itself offers.
         </p>
       </div>
 
@@ -111,6 +183,13 @@ export default function NewScanPage() {
               </button>
             ))}
           </div>
+
+          {ASYNC_CAPABLE.includes(mode) && (
+            <label className="flex items-center gap-1.5 text-sm text-[var(--ink-muted)]">
+              <input type="checkbox" checked={runAsync} onChange={(e) => setRunAsync(e.target.checked)} />
+              Run in background
+            </label>
+          )}
 
           <label className="ml-auto flex items-center gap-2 text-sm text-[var(--ink-muted)]">
             Policy
@@ -215,12 +294,50 @@ export default function NewScanPage() {
           </div>
         )}
 
+        {mode === 's3prefix' && (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-[var(--ink-faint)]">
+              Always runs in the background — scanning a whole prefix has no synchronous equivalent.
+              Objects the engine can't scan (unsupported type, too large) are skipped, not fatal.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Field label="Bucket">
+                <input
+                  value={bucket}
+                  onChange={(e) => setBucket(e.target.value)}
+                  placeholder="my-bucket"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Prefix (optional — blank = whole bucket)">
+                <input
+                  value={prefix}
+                  onChange={(e) => setPrefix(e.target.value)}
+                  placeholder="customers/"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Max objects (optional, cap 5000)">
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={maxObjects}
+                  onChange={(e) => setMaxObjects(e.target.value)}
+                  placeholder="500"
+                  className={inputClass}
+                />
+              </Field>
+            </div>
+          </div>
+        )}
+
         <button
           type="submit"
           disabled={!canSubmit || submitting}
           className="self-start rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50"
         >
-          {submitting ? 'Scanning…' : 'Scan'}
+          {submitting ? (jobStatus ? `Waiting for job… (${jobStatus})` : 'Scanning…') : 'Scan'}
         </button>
       </form>
 
@@ -243,6 +360,35 @@ export default function NewScanPage() {
               View in history →
             </Link>
           </div>
+
+          {result.scanned_keys && (
+            <div className="rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
+              <p>
+                Scanned {result.scanned_keys.length} object{result.scanned_keys.length === 1 ? '' : 's'}
+                {result.truncated && (
+                  <span className="font-medium text-[var(--tier-confidential)]">
+                    {' '}
+                    · truncated — more objects exist beyond the cap, narrow the prefix to see the rest
+                  </span>
+                )}
+              </p>
+              {result.skipped && result.skipped.length > 0 && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer">
+                    Skipped {result.skipped.length} object{result.skipped.length === 1 ? '' : 's'}
+                  </summary>
+                  <ul className="mt-1 list-disc pl-4">
+                    {result.skipped.map((s) => (
+                      <li key={s.key}>
+                        <code>{s.key}</code>: {s.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          )}
+
           <MatchesTable matches={result.matches} />
         </div>
       )}

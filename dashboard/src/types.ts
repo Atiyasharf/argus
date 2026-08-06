@@ -15,6 +15,12 @@ export interface Match {
   sensitivity: Sensitivity
   column?: string
   row?: number
+  key?: string
+}
+
+export interface SkippedObject {
+  key: string
+  reason: string
 }
 
 export interface ScanResult {
@@ -28,6 +34,21 @@ export interface ScanResult {
   rows_scanned?: number
   bucket?: string
   key?: string
+  prefix?: string
+  scanned_keys?: string[]
+  skipped?: SkippedObject[]
+  truncated?: boolean
+}
+
+/** The `result` field is only meaningful once `status` is "success" or
+ * "failure" - while "pending"/"started" it's null. A "success" status means
+ * the background task *ran to completion*, not that the scan found nothing
+ * wrong - a task that caught an expected error (bad DSN, missing S3 key, ...)
+ * still reports success with an `error` key inside `result`. */
+export interface JobStatusResult {
+  job_id: string
+  status: string
+  result: (ScanResult & { error?: string }) | { error: string } | null
 }
 
 /** Matches as persisted in scan history never carry the matched value itself -

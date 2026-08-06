@@ -26,6 +26,6 @@ Built as part of the main compose stack (`deploy/docker-compose.dev.yml`, servic
 
 ## Scope of this pass
 
-- **New scan** (`/`) — text, file upload, database table, or a single S3 object; sync endpoints only, any policy pack. The DB tab's connection string is masked (`type="password"`) and never persisted anywhere — not in scan history, not in the browser.
+- **New scan** (`/`) — text, file upload, database table, single S3 object, or a whole S3 prefix; any policy pack. File/Database/S3 have a "Run in background" checkbox that submits to the async endpoint and polls `GET /jobs/{id}` until it resolves; S3 Prefix is always async (no sync equivalent exists). The DB tab's connection string is masked (`type="password"`) and never persisted anywhere — not in scan history, not in the browser.
 - **History** (`/scans`, `/scans/:id`) — browse and inspect past scans (matched text is never included — see `types.ts`'s `HistoryMatch`).
-- Whole-bucket/prefix S3 scanning and async job submission/polling are **not** in the UI yet — use the API directly.
+- There's no dedicated jobs list — a finished background job is only visible via History (same `scan_id`/`job_id`), not tracked anywhere if you navigate away mid-poll.

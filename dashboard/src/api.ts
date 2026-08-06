@@ -1,4 +1,4 @@
-import type { ScanHistoryDetail, ScanHistorySummary, ScanResult, ScanType } from './types'
+import type { JobStatusResult, ScanHistoryDetail, ScanHistorySummary, ScanResult, ScanType } from './types'
 
 const BASE = '/api'
 
@@ -58,6 +58,60 @@ export function submitS3Scan(bucket: string, key: string, policy: string): Promi
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ bucket, key }),
   })
+}
+
+interface JobRef {
+  job_id: string
+}
+
+export function submitFileScanAsync(file: File, policy: string): Promise<JobRef> {
+  const formData = new FormData()
+  formData.append('file', file)
+  return request<JobRef>(`/scan/file/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
+export function submitDbScanAsync(
+  params: { dsn: string; table: string; columns?: string[]; limit?: number },
+  policy: string,
+): Promise<JobRef> {
+  return request<JobRef>(`/scan/db/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      dsn: params.dsn,
+      table: params.table,
+      columns: params.columns && params.columns.length > 0 ? params.columns : undefined,
+      limit: params.limit,
+    }),
+  })
+}
+
+export function submitS3ScanAsync(bucket: string, key: string, policy: string): Promise<JobRef> {
+  return request<JobRef>(`/scan/s3/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket, key }),
+  })
+}
+
+export function submitS3PrefixScan(
+  bucket: string,
+  prefix: string,
+  maxObjects: number | undefined,
+  policy: string,
+): Promise<JobRef> {
+  return request<JobRef>(`/scan/s3/prefix/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bucket, prefix, max_objects: maxObjects }),
+  })
+}
+
+export function getJob(jobId: string): Promise<JobStatusResult> {
+  return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
 }
 
 export function listScans(options: { limit?: number; scanType?: ScanType | 'all' } = {}): Promise<ScanHistorySummary[]> {
