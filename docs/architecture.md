@@ -1,6 +1,7 @@
 # Architecture
 
-Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, and `deploy/` as of commit `f37407d`.
+Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
+commit `6e0f3e4`.
 
 ## Overview
 
@@ -50,14 +51,22 @@ policies/
   default.yaml      baseline pack, used when no `policy` query param is given
   banking.yaml, telecom.yaml, government.yaml, healthcare.yaml
                     illustrative industry packs - see policies/README.md
+dashboard/
+  src/
+    api.ts            fetch wrapper - all calls go through /api (proxied by nginx or Vite dev proxy)
+    types.ts           mirrors the API's response shapes; HistoryMatch deliberately has no `text` field
+    pages/             NewScanPage, HistoryListPage, HistoryDetailPage
+    components/        NavBar, SensitivityBadge, ConfidenceBadge, MatchesTable
+  Dockerfile           multi-stage: node build -> nginx serving the static build
+  nginx.conf           proxies /api/ to the api service, SPA fallback for client-side routes
 deploy/
-  docker-compose.dev.yml   api + worker + postgres + redis
+  docker-compose.dev.yml   api + worker + dashboard + postgres + redis
   api.Dockerfile           shared image for both api and worker (different command)
 scripts/
   check_licenses.py  fails the build on a GPL/AGPL dependency
 ```
 
-`dashboard/` (React admin UI) and Helm/K8s deploy manifests are placeholders — explicitly out of scope
+Helm/K8s deploy manifests are still a placeholder — explicitly out of scope
 until a later phase.
 
 ## Detectors (`engine/detectors/`)
@@ -260,13 +269,52 @@ their result dict.
   scan silently isn't recorded. `api/tests/test_tasks.py` uses `.apply(args=...)` specifically to get a
   real request id and exercise this properly.
 
+## Dashboard (`dashboard/`)
+
+A React 19 + TypeScript + Tailwind v4 admin UI, built with Vite and routed client-side with
+`react-router` (v8 - note the package is `react-router`, not `react-router-dom`; the two merged as of
+v7→v8, and using `react-router-dom` at the time this was built pulled in a range of packages with a known
+CVE). Three views:
+
+- **New scan** (`/`) — paste text or upload a `.txt`/`.csv` file, pick a policy pack, submit. Calls the
+  *synchronous* endpoints (`POST /scan`, `POST /scan/file`) directly and renders the result inline -
+  no job polling, since these are the fast paths. DB and S3 scanning are deliberately **not** in this UI
+  yet: both need credentials (a DSN, or server-side S3 config) and putting that in a browser form deserves
+  more thought than this pass gave it. Use the API directly for those.
+- **History** (`/scans`) — lists `GET /scans`, filterable by scan type.
+- **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
+  table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
+  above), `types.ts`'s `HistoryMatch` type has no `text` field at all - the UI can't accidentally render
+  something that was never sent to it.
+
+**How it talks to the API**: every request goes through `/api/...`, not directly to port 8000. In the
+built container, `nginx.conf` proxies `/api/` to `http://api:8000/` (stripping the prefix) and falls back
+to `index.html` for any other path, so client-side routes like `/scans/abc123` don't 404 on a hard
+refresh. For local `npm run dev`, `vite.config.ts`'s dev-server proxy does the same thing against
+`localhost:8000`, so the frontend code never needs to know which mode it's running in.
+
+**What's not verified**: no browser/screenshot tooling was available while building this, so every check
+was HTTP-level - `npm run build` (TypeScript compiles, Vite bundles cleanly), `oxlint` (clean), and manual
+`curl`-equivalent requests through the actual running `dashboard` container reproducing exactly what each
+page's code calls (submit a text scan, submit a file scan, list history, fetch a detail record) and
+confirming the responses match what each component expects. The pages have **not** been visually
+confirmed to render correctly in an actual browser - if something looks broken (layout, missing style,
+a click that doesn't do what it should), that class of bug wouldn't have been caught here.
+
+The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
+(against `docker compose up api worker postgres redis`, or an API running any other way) is the fast
+iteration path; rebuilding the `dashboard` image is the way to pick up changes when running the full
+compose stack.
+
 ## Deployment (`deploy/`)
 
-`docker-compose.dev.yml` runs four services, all sharing one Postgres and one Redis:
+`docker-compose.dev.yml` runs five services, all sharing one Postgres and one Redis:
 
 - **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`.
 - **`worker`** — the *same image* as `api` (same `api.Dockerfile`), just runs
   `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
+- **`dashboard`** — `dashboard/Dockerfile` (multi-stage: `node` build, `nginx` serve), port 3000 (mapped
+  to nginx's port 80 inside the container).
 - **`postgres`** (16-alpine, port 5432) — both Argus's own metadata store (the `scan_history` table) and,
   in dev, a convenient target to scan against via `/scan/db`. The same instance serves both roles in this
   compose file; nothing stops pointing `DATABASE_URL` at a separate instance in a real deployment.
@@ -275,7 +323,8 @@ their result dict.
 
 `engine/`, `api/`, and `policies/` are bind-mounted into both `api` and `worker` for live reload during
 development; the Dockerfile's own `COPY` of those directories only matters for a built image used outside
-`docker compose up` with mounts.
+`docker compose up` with mounts. `dashboard` has no such mount - it's a built static image, not a
+live-reload dev server (see above).
 
 ## Licensing (`scripts/check_licenses.py`)
 
@@ -317,4 +366,12 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
 - **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -
   no TTL, no archival, no delete endpoint.
-- **Dashboard.** The React + Tailwind admin UI (`dashboard/`) hasn't been started.
+- **DB and S3 scanning from the dashboard.** The UI only covers text and file scans; submitting a DB or
+  S3 scan still requires calling the API directly - putting a DSN or bucket/key form in a browser wants
+  more thought about how those credentials should flow first.
+- **Async job submission/polling from the dashboard.** The UI always uses the sync endpoints; there's no
+  "submit and watch a job finish" view for large file scans yet.
+- **Browser verification of the dashboard.** Every check on it was HTTP-level (build succeeds, lint is
+  clean, the API calls each page makes were exercised directly and returned what the code expects) - no
+  tool was available to actually load a page and look at it. Layout/rendering bugs wouldn't have been
+  caught by any of this.
