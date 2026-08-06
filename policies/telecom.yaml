@@ -18,3 +18,4 @@ tiers:
                               # the core subscriber identifier here (analogous to what
                               # CNIC is for government), directly tied to the CNIC-linked
                               # SIM registration record - not just a contact number
+  MRN: confidential          # not a telecom-specific data type; kept at default's tier

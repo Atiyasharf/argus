@@ -1,9 +1,9 @@
 from typing import List
 
-from . import cnic, iban_pk, mobile, ntn
+from . import cnic, iban_pk, mobile, mrn, ntn
 from .base import Match
 
-DETECTORS = [cnic, iban_pk, ntn, mobile]
+DETECTORS = [cnic, iban_pk, ntn, mobile, mrn]
 
 
 def detect_all(text: str) -> List[Match]:

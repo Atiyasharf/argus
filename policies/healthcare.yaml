@@ -1,14 +1,18 @@
 name: healthcare
 description: >
-  Placeholder policy pack for healthcare. Currently identical to `default`:
-  Argus has no healthcare-specific detector yet (e.g. a medical record
-  number / patient ID), so there is nothing healthcare-specific to
-  differentiate on. This pack exists so the selection mechanism and file
-  naming convention are already in place - revisit and actually
-  differentiate it once a healthcare-specific detector exists.
+  Illustrative policy pack for healthcare providers. NOT sourced from any
+  official Pakistani health-data regulation - reasoned from how each data
+  type relates to patient care, and should be reviewed by someone with
+  actual regulatory expertise before being relied on for real compliance
+  decisions.
 
 tiers:
   CNIC: restricted
   IBAN_PK: restricted
   NTN: confidential
   MOBILE_PK: internal
+  MRN: restricted            # elevated from default's `confidential`: in a healthcare
+                              # context this is the core patient identifier - the direct
+                              # key into a full medical history, arguably the single most
+                              # sensitive thing a provider holds, more so than in any
+                              # other industry pack where it might appear incidentally

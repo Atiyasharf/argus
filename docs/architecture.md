@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `6e0f3e4`.
+commit `30c0258`.
 
 ## Overview
 
@@ -36,7 +36,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
 
 ```
 engine/
-  detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, base.py
+  detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, base.py
   connectors/      file.py, db.py, s3.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
@@ -83,14 +83,25 @@ detectors both match overlapping spans of the same text, both matches are return
 | `IBAN_PK` | `PK` + 2 + 4 letters + 16 digits | Real ISO 13616 mod-97 checksum | "IBAN" / "account number" nearby |
 | `NTN` | 7 digits [+ check digit] | Weighted check-digit (heuristic — FBR publishes no official algorithm) | "NTN" / "FBR" nearby |
 | `MOBILE_PK` | `03XX-XXXXXXX` / `+923XX-XXXXXXX` | PTA operator prefix in range 300–349 | "mobile" / "call" / "WhatsApp" nearby |
+| `MRN` | Label + value (see below) | ≥3 digits present, not a degenerate repeated value | Fuller label ("Patient ID", "Medical Record Number") self-satisfies; terser "MRN"/"MR#" needs a second nearby keyword |
 
 **Confidence** is always one of `low` / `medium` / `high`, assigned by the same three-tier rule across
-all four detectors:
+all five detectors:
 
 - format match only → `low`
 - format match + passing structural/checksum validation → `medium`
 - a context keyword (e.g. "CNIC", "IBAN") appears within a 40-character window of the match → `high`,
   regardless of whether validation passed
+
+**`MRN` is architecturally different from the other four.** CNIC/IBAN/NTN/mobile numbers all have *some*
+publicly documented format to validate independently of context (NADRA, ISO 13616, PTA ranges, or at
+least FBR's unofficial convention). No such thing exists for a medical record number in Pakistan - every
+hospital assigns its own scheme. So unlike the others, `MRN`'s regex *requires* an explicit label (`MRN`,
+`MR#`, `MR No`, `Medical Record Number`, `Patient ID`, ...) immediately before the value; a bare number
+alone never matches, because there'd be no way to distinguish it from any other number in the text. The
+"validation" tier is a plausibility heuristic (enough digits, not degenerate), not a real checksum -
+same honesty tradeoff as `NTN`'s heuristic check digit, just with less to hold onto since there's no
+publicly documented scheme to approximate at all.
 
 `engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector and
 merges the results, sorted by start offset. Both `api/main.py` (sync endpoints) and `api/tasks.py`
@@ -163,8 +174,10 @@ under `policies/`. **The industry packs are illustrative** — reasoned from how
 typically used in that industry (e.g. `telecom.yaml` elevates `MOBILE_PK` to `restricted` since the
 mobile number *is* the core subscriber identifier there, not just contact info), but not sourced from
 any actual regulatory text (SBP, PTA, FBR, or otherwise). Every industry pack's YAML file documents this
-in its `description` and per-tier comments. `healthcare.yaml` currently mirrors `default.yaml` exactly,
-since there's no healthcare-specific detector yet to differentiate on. See `policies/README.md`.
+in its `description` and per-tier comments. `healthcare.yaml` elevates `MRN` to `restricted` (vs
+`default`'s `confidential`) - in a healthcare context a medical record number is the direct key into a
+patient's full history, arguably the single most sensitive thing a provider holds. Every other tier in
+`healthcare.yaml` matches `default`. See `policies/README.md`.
 
 Any scan endpoint accepts an optional `?policy=<name>` query parameter (defaults to `default`); an
 unrecognized name returns a 400 before any scan work happens (`_validate_policy` in `api/main.py`, called
@@ -356,12 +369,9 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 
 ## Not yet built
 
-- **Real regulatory input on the industry policy packs.** The banking/telecom/government tier differences
-  are reasoned, not sourced from actual SBP/PTA/FBR compliance text — see the caveat in each pack's YAML
-  and in `policies/README.md`.
-- **A healthcare-specific detector.** `healthcare.yaml` can't meaningfully differ from `default.yaml`
-  until there's a healthcare-specific data type (e.g. a medical record number) to give it something to
-  differentiate on.
+- **Real regulatory input on the industry policy packs.** The banking/telecom/government/healthcare tier
+  differences are reasoned, not sourced from actual SBP/PTA/FBR compliance text — see the caveat in each
+  pack's YAML and in `policies/README.md`.
 - **Connection pooling for scan history writes.** `api/history.py` opens a fresh Postgres connection per
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
 - **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -

@@ -15,3 +15,4 @@ tiers:
   MOBILE_PK: internal    # not especially elevated in a generic government context
                           # (unlike telecom, where it's the core subscriber identifier);
                           # same as default
+  MRN: confidential      # not a government-specific data type; kept at default's tier

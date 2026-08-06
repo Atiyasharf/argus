@@ -14,6 +14,7 @@ def test_default_pack_loads_expected_tiers():
     assert pack["IBAN_PK"] == Tier.RESTRICTED
     assert pack["NTN"] == Tier.CONFIDENTIAL
     assert pack["MOBILE_PK"] == Tier.INTERNAL
+    assert pack["MRN"] == Tier.CONFIDENTIAL
 
 
 def test_classify_matches_maps_each_detector():
@@ -50,7 +51,7 @@ def test_unknown_policy_pack_raises():
 @pytest.mark.parametrize("pack_name", ["banking", "telecom", "government", "healthcare"])
 def test_industry_packs_load_and_cover_every_detector(pack_name):
     pack = load_policy_pack(pack_name)
-    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK"}
+    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK", "MRN"}
 
 
 def test_banking_pack_elevates_ntn_and_mobile_above_default():
@@ -73,8 +74,14 @@ def test_government_pack_elevates_ntn_to_restricted():
     assert government["NTN"] == Tier.RESTRICTED
 
 
-def test_healthcare_pack_currently_mirrors_default():
-    assert load_policy_pack("healthcare") == load_policy_pack("default")
+def test_healthcare_pack_elevates_mrn_above_default():
+    healthcare = load_policy_pack("healthcare")
+    default = load_policy_pack("default")
+    assert healthcare["MRN"] == Tier.RESTRICTED
+    assert default["MRN"] == Tier.CONFIDENTIAL
+    # Every other tier still matches default - MRN is the one deliberate difference.
+    other_keys = set(healthcare) - {"MRN"}
+    assert {k: healthcare[k] for k in other_keys} == {k: default[k] for k in other_keys}
 
 
 def test_classify_matches_respects_selected_policy():

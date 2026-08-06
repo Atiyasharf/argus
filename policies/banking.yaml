@@ -15,3 +15,4 @@ tiers:
   MOBILE_PK: confidential    # elevated from default's `internal`: the SMS-banking/OTP
                               # channel, so a compromised number tied to an account is a
                               # fraud vector (SIM-swap attacks), not just contact info
+  MRN: confidential          # not a banking-specific data type; kept at default's tier

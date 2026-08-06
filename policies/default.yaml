@@ -11,3 +11,6 @@ tiers:
   IBAN_PK: restricted      # bank account access
   NTN: confidential        # business tax identifier
   MOBILE_PK: internal       # personal contact info
+  MRN: confidential         # medical record identifier - sensitive, but see healthcare.yaml:
+                             # in a health-specific context this rises to restricted, since
+                             # there it's the direct key into a patient's full medical history
