@@ -1,18 +1,34 @@
 name: banking
 description: >
-  Illustrative policy pack for banking/financial services. NOT sourced from
-  SBP prudential regulations or any official banking compliance framework -
-  reasoned from how each data type is typically used in a banking KYC/AML
-  context, and should be reviewed by someone with actual regulatory
-  expertise before being relied on for real compliance decisions.
+  Policy pack for banking/financial services. Grounded in real Pakistani law
+  for the baseline claim that these data types must be kept confidential -
+  see policies/README.md for the specific statutes (NADRA Ordinance 2000 for
+  CNIC, Income Tax Ordinance 2001 s.216 for NTN, PECA 2016 s.38 generally,
+  SBP's AML/CFT/KYC-CDD framework for why banks collect CNIC/NTN at all). The
+  TIER VALUES themselves, and especially where they deviate from
+  default.yaml, remain this pack's own engineering judgment about how each
+  data type is used in a banking context - no Pakistani source grades these
+  data types' relative sensitivity, so nothing here should be read as
+  derived from a regulatory tiering scheme. Review by someone with real
+  regulatory expertise before relying on this for compliance decisions.
 
 tiers:
-  CNIC: restricted          # core KYC identity document, same as default
-  IBAN_PK: restricted        # direct account access, same as default
+  CNIC: restricted          # core KYC identity document, same as default. NADRA Ordinance
+                              # 2000 makes CNIC/registration data confidential by statute;
+                              # SBP's AML/CFT regulations require banks to collect it for KYC.
+  IBAN_PK: restricted        # direct account access, same as default. No dedicated statute
+                              # found for account-number confidentiality specifically -
+                              # backed by PECA 2016 s.38's general sensitive-data duty.
   NTN: restricted            # elevated from default's `confidential`: business-account
                               # KYC ties NTN directly to the account holder's tax identity,
-                              # a more exploitable link than a generic business listing
+                              # a more exploitable link than a generic business listing.
+                              # Income Tax Ordinance 2001 s.216 gives NTN a strong
+                              # confidentiality bar, but doesn't itself say "more restricted
+                              # in banking than elsewhere" - that elevation is this pack's
+                              # own reasoning, not sourced from s.216.
   MOBILE_PK: confidential    # elevated from default's `internal`: the SMS-banking/OTP
                               # channel, so a compromised number tied to an account is a
-                              # fraud vector (SIM-swap attacks), not just contact info
+                              # fraud vector (SIM-swap attacks), not just contact info -
+                              # engineering judgment, not derived from PTA's subscriber
+                              # confidentiality regulations.
   MRN: confidential          # not a banking-specific data type; kept at default's tier

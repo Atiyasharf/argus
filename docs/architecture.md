@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `184a14d`.
+commit `ef1b411`.
 
 ## Overview
 
@@ -52,7 +52,7 @@ api/
 policies/
   default.yaml      baseline pack, used when no `policy` query param is given
   banking.yaml, telecom.yaml, government.yaml, healthcare.yaml
-                    illustrative industry packs - see policies/README.md
+                    industry packs (real statutory backing, engineering-judgment tiers) - see policies/README.md
 dashboard/
   src/
     api.ts            fetch wrapper - all calls go through /api (proxied by nginx or Vite dev proxy)
@@ -178,14 +178,23 @@ tiers:
   or `public` if there were none.
 
 Five packs exist: `default`, and four industry packs (`banking`, `telecom`, `government`, `healthcare`)
-under `policies/`. **The industry packs are illustrative** — reasoned from how each data type is
-typically used in that industry (e.g. `telecom.yaml` elevates `MOBILE_PK` to `restricted` since the
-mobile number *is* the core subscriber identifier there, not just contact info), but not sourced from
-any actual regulatory text (SBP, PTA, FBR, or otherwise). Every industry pack's YAML file documents this
-in its `description` and per-tier comments. `healthcare.yaml` elevates `MRN` to `restricted` (vs
-`default`'s `confidential`) - in a healthcare context a medical record number is the direct key into a
-patient's full history, arguably the single most sensitive thing a provider holds. Every other tier in
-`healthcare.yaml` matches `default`. See `policies/README.md`.
+under `policies/`. **The industry packs' tier values are engineering judgment, not sourced from
+regulation** — reasoned from how each data type is typically used in that industry (e.g. `telecom.yaml`
+elevates `MOBILE_PK` to `restricted` since the mobile number *is* the core subscriber identifier there,
+not just contact info). A 2026-08-07 regulatory review (see `policies/README.md`) found this can't
+honestly change: no Pakistani law grades these data types' relative sensitivity the way these packs do,
+so there's no statute to source a tier gradient from. What the review *did* ground in real law is the
+baseline claim that each data type must be kept confidential at all — CNIC (NADRA Ordinance 2000), NTN
+(Income Tax Ordinance 2001 §216), mobile/subscriber data (PTA's Subscribers Antecedents Verification
+Regulations 2015), and all personal/sensitive data generally (PECA 2016 §38, Pakistan's only enacted
+general-purpose data-protection law — the Personal Data Protection Bill, 2023 remains unenacted, still
+pending in the Senate as of this review). Every industry pack's YAML file documents which claims are
+statute-backed and which are this project's own reasoning, in its `description` and per-tier comments.
+`healthcare.yaml` elevates `MRN` to `restricted` (vs `default`'s `confidential`) - in a healthcare context
+a medical record number is the direct key into a patient's full history, arguably the single most
+sensitive thing a provider holds; this elevation has no statutory source either, since no dedicated
+federal health-data-privacy law exists in Pakistan. Every other tier in `healthcare.yaml` matches
+`default`. See `policies/README.md`.
 
 Any scan endpoint accepts an optional `?policy=<name>` query parameter (defaults to `default`); an
 unrecognized name returns a 400 before any scan work happens (`_validate_policy` in `api/main.py`, called
@@ -506,11 +515,11 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 
 ## Not yet built
 
-- **Real regulatory input on the industry policy packs.** The banking/telecom/government/healthcare tier
-  differences are reasoned, not sourced from actual SBP/PTA/FBR compliance text — see the caveat in each
-  pack's YAML and in `policies/README.md`.
-- **Connection pooling for scan history writes.** `api/history.py` opens a fresh Postgres connection per
-  call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
-- **A jobs list/history view.** Once a background job resolves it's already visible via `GET /scans`
-  (same `scan_id`/`job_id`), but there's no dedicated "in-flight and recent jobs" view - the New Scan page
-  only tracks whichever single job it just submitted, and navigating away loses that.
+- **Sign-off from an actual Pakistani regulatory/legal professional on the industry policy packs.** A
+  2026-08-07 review (see `policies/README.md`) found real statutory backing for the baseline claim that
+  each data type must be kept confidential (NADRA Ordinance 2000, Income Tax Ordinance 2001 §216, PECA
+  2016 §38, PTA's Subscribers Antecedents Verification Regulations 2015) but — because no Pakistani law
+  grades these data types' relative sensitivity — confirmed there's no regulatory source for the specific
+  tier *values*, especially the cross-industry differences between packs. Those remain engineering
+  judgment, honestly labeled as such in each pack's YAML and in `policies/README.md`, and still need
+  review by someone with real regulatory/legal expertise before being relied on for compliance decisions.

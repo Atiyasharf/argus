@@ -1,10 +1,17 @@
 name: healthcare
 description: >
-  Illustrative policy pack for healthcare providers. NOT sourced from any
-  official Pakistani health-data regulation - reasoned from how each data
-  type relates to patient care, and should be reviewed by someone with
-  actual regulatory expertise before being relied on for real compliance
-  decisions.
+  Policy pack for healthcare providers. Grounded in real Pakistani law where
+  it exists (see policies/README.md), but healthcare has the weakest
+  statutory backing of any pack here: there is no dedicated federal
+  health-data-privacy law in Pakistan. The Mental Health Ordinance, 2001
+  covers only mental-health patient confidentiality specifically; general
+  medical-record confidentiality otherwise rests on professional ethics
+  (PMDC's Code of Ethics) and provincial healthcare commission acts (Punjab
+  2010, Sindh 2013), not a data-protection statute with defined penalties
+  like NADRA's or the Income Tax Ordinance's. The elevation of MRN below is
+  this pack's own reasoning about clinical risk, not a reading of any
+  specific statute. Review by someone with real regulatory expertise before
+  relying on this for compliance decisions.
 
 tiers:
   CNIC: restricted
@@ -15,4 +22,6 @@ tiers:
                               # context this is the core patient identifier - the direct
                               # key into a full medical history, arguably the single most
                               # sensitive thing a provider holds, more so than in any
-                              # other industry pack where it might appear incidentally
+                              # other industry pack where it might appear incidentally.
+                              # This is clinical-risk reasoning, not derived from statute -
+                              # no Pakistani health-data law defines an MRN sensitivity tier.

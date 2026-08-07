@@ -1,21 +1,31 @@
 name: telecom
 description: >
-  Illustrative policy pack for telecom/mobile operators. NOT sourced from PTA
-  regulations or any official telecom compliance framework - reasoned from
-  how each data type relates to a telecom subscriber record, and should be
-  reviewed by someone with actual regulatory expertise before being relied
-  on for real compliance decisions.
+  Policy pack for telecom/mobile operators. Grounded in real Pakistani law
+  for the baseline claim that these data types must be kept confidential -
+  see policies/README.md for the specific statutes (PTA's Subscribers
+  Antecedents Verification Regulations 2015 for subscriber data generally,
+  NADRA Ordinance 2000 for CNIC, PECA 2016 s.38 generally). The TIER VALUES
+  themselves, and especially where they deviate from default.yaml, remain
+  this pack's own engineering judgment about how each data type is used in a
+  telecom context - no Pakistani source grades these data types' relative
+  sensitivity, so nothing here should be read as derived from a regulatory
+  tiering scheme. Review by someone with real regulatory expertise before
+  relying on this for compliance decisions.
 
 tiers:
   CNIC: restricted        # PTA requires CNIC verification/biometric linkage for SIM
-                            # registration - core compliance data, same as default
+                            # registration under the Subscribers Antecedents Verification
+                            # Regulations 2015 - core compliance data, same as default.
   IBAN_PK: restricted      # relevant for mobile-wallet/branchless-banking add-ons but
                             # not core telecom data; kept at default's tier
   NTN: internal             # lowered from default's `confidential`: NTN mostly matters
                             # for corporate/B2B telecom accounts, not the mass-market
-                            # subscriber base this pack is mainly reasoning about
+                            # subscriber base this pack is mainly reasoning about - engineering
+                            # judgment, not a reading of Income Tax Ordinance s.216 (which
+                            # doesn't distinguish telecom from any other sector).
   MOBILE_PK: restricted     # elevated from default's `internal`: the mobile number IS
                               # the core subscriber identifier here (analogous to what
                               # CNIC is for government), directly tied to the CNIC-linked
-                              # SIM registration record - not just a contact number
+                              # SIM registration record that PTA's 2015 Regulations require
+                              # operators to keep confidential - not just a contact number.
   MRN: confidential          # not a telecom-specific data type; kept at default's tier

@@ -1,17 +1,30 @@
 name: government
 description: >
-  Illustrative policy pack for government bodies. NOT sourced from an
-  official Pakistani government data-classification framework - reasoned
-  from how each data type relates to government recordkeeping, and should
-  be reviewed by someone with actual regulatory expertise before being
-  relied on for real compliance decisions.
+  Illustrative policy pack for government bodies. This is the pack where the
+  regulatory review (2026-08-07, see policies/README.md) came back thinnest:
+  no Pakistani statute defining how a government body should classify CNIC/
+  NTN/IBAN/mobile PII was found. The Official Secrets Act, 1923 covers
+  national-security secrets and espionage, not citizen-PII grading, so it
+  doesn't actually map onto this pack's tiers despite being the closest
+  thing to a "government classification law" in Pakistan. What backing
+  exists is the same data-type-specific statutes as the other packs (NADRA
+  Ordinance 2000 for CNIC, Income Tax Ordinance 2001 s.216 for NTN, PECA 2016
+  s.38 generally) applied in a government-recordkeeping context. The TIER
+  VALUES remain this pack's own engineering judgment, more so here than in
+  any other pack. Review by someone with real regulatory expertise before
+  relying on this for compliance decisions.
 
 tiers:
-  CNIC: restricted      # core government-issued national identity document, same as default
+  CNIC: restricted      # core government-issued national identity document, same as
+                          # default; NADRA Ordinance 2000 makes CNIC/registration data
+                          # confidential by statute (NADRA is itself a government body).
   IBAN_PK: restricted    # still highly sensitive financial data regardless of context
   NTN: restricted        # elevated from default's `confidential`: FBR is itself a
                           # government body, so in a government context NTN is tied
-                          # directly to citizen/entity tax records, not generic business info
+                          # directly to citizen/entity tax records under Income Tax
+                          # Ordinance 2001 s.216 - though s.216 doesn't itself say "more
+                          # restricted inside government," this pack's reasoning is about
+                          # directness of the link, not a graded statute.
   MOBILE_PK: internal    # not especially elevated in a generic government context
                           # (unlike telecom, where it's the core subscriber identifier);
                           # same as default
