@@ -9,11 +9,15 @@ NAME = "MOBILE_PK"
 # prefix (with an optional space after the country-code prefix too: "+92 3XX
 # XXXXXXX" / "0092 3XX XXXXXXX") - 0092 is the "00 + country code" manual
 # dialing form, the standard alternative to "+" where a literal plus isn't
-# available (older phone systems, some regions/manual data entry).
+# available (older phone systems, some regions/manual data entry). The
+# trailing 7 digits can also be split 3+4 with an independent optional
+# separator of their own ("0300 123 4567") - an alternative grouping
+# convention alongside the plain 7-digit-block form, same total digit count
+# either way.
 # Uses a lookbehind instead of a leading \b: "+" is a non-word character, so
 # \b never matches between a preceding space and "+" (non-word -> non-word
 # has no boundary), which would silently drop every +92-prefixed number.
-PATTERN = re.compile(r"(?<!\w)(?:\+92\s?|0092\s?|0)3(\d{2})[-\s]?\d{7}\b")
+PATTERN = re.compile(r"(?<!\w)(?:\+92\s?|0092\s?|0)3(\d{2})[-\s]?\d{3}[-\s]?\d{4}\b")
 
 CONTEXT_KEYWORDS = ["mobile", "phone", "cell", "contact", "call", "whatsapp", "رابطہ"]
 

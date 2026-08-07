@@ -107,3 +107,28 @@ def test_unallocated_gap_prefix_still_low():
     assert len(matches) == 1
     assert matches[0].confidence == Confidence.LOW
     assert matches[0].metadata["valid_operator_prefix"] is False
+
+
+def test_3_4_split_space_grouping():
+    text = "Logged number 0300 123 4567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "0300 123 4567"
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_3_4_split_dash_grouping():
+    text = "Logged number 0300-123-4567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "0300-123-4567"
+    assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_3_4_split_with_international_prefix():
+    text = "Reachable at +92 300 123 4567 for verification."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "+92 300 123 4567"
+    assert matches[0].confidence == Confidence.MEDIUM
