@@ -1,9 +1,9 @@
 from typing import List
 
-from . import cnic, iban_pk, mobile, mrn, ntn
+from . import cnic, iban_pk, mobile, mrn, ntn, passport
 from .base import Confidence, Match
 
-DETECTORS = [cnic, iban_pk, ntn, mobile, mrn]
+DETECTORS = [cnic, iban_pk, ntn, mobile, mrn, passport]
 
 _CONFIDENCE_RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
 

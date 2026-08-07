@@ -18,6 +18,7 @@ tiers:
   IBAN_PK: restricted
   NTN: confidential
   MOBILE_PK: internal
+  PASSPORT: restricted       # not a healthcare-specific data type; kept at default's tier
   MRN: restricted            # elevated from default's `confidential`: in a healthcare
                               # context this is the core patient identifier - the direct
                               # key into a full medical history, arguably the single most

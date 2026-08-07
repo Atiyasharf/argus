@@ -15,6 +15,7 @@ def test_default_pack_loads_expected_tiers():
     assert pack["NTN"] == Tier.CONFIDENTIAL
     assert pack["MOBILE_PK"] == Tier.INTERNAL
     assert pack["MRN"] == Tier.CONFIDENTIAL
+    assert pack["PASSPORT"] == Tier.RESTRICTED
 
 
 def test_classify_matches_maps_each_detector():
@@ -51,7 +52,7 @@ def test_unknown_policy_pack_raises():
 @pytest.mark.parametrize("pack_name", ["banking", "telecom", "government", "healthcare"])
 def test_industry_packs_load_and_cover_every_detector(pack_name):
     pack = load_policy_pack(pack_name)
-    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK", "MRN"}
+    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK", "MRN", "PASSPORT"}
 
 
 def test_banking_pack_elevates_ntn_and_mobile_above_default():

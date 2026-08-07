@@ -29,3 +29,6 @@ tiers:
                               # SIM registration record that PTA's 2015 Regulations require
                               # operators to keep confidential - not just a contact number.
   MRN: confidential          # not a telecom-specific data type; kept at default's tier
+  PASSPORT: restricted       # not core telecom data (SIM registration is CNIC-based per the
+                              # Subscribers Antecedents Verification Regulations 2015, not
+                              # passport-based); kept at default's tier

@@ -29,3 +29,5 @@ tiers:
                           # (unlike telecom, where it's the core subscriber identifier);
                           # same as default
   MRN: confidential      # not a government-specific data type; kept at default's tier
+  PASSPORT: restricted  # government-issued document (Passport Act 1974, administered by
+                          # DGIP - itself a government body); same as default

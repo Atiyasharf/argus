@@ -32,3 +32,6 @@ tiers:
                               # engineering judgment, not derived from PTA's subscriber
                               # confidentiality regulations.
   MRN: confidential          # not a banking-specific data type; kept at default's tier
+  PASSPORT: restricted       # core KYC identity document alongside CNIC, same as default. SBP's
+                              # AML/CFT KYC/CDD framework lists CNIC/Passport/NICOP/POC together
+                              # as acceptable identity documents for account opening.

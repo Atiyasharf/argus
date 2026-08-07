@@ -14,3 +14,4 @@ tiers:
   MRN: confidential         # medical record identifier - sensitive, but see healthcare.yaml:
                              # in a health-specific context this rises to restricted, since
                              # there it's the direct key into a patient's full medical history
+  PASSPORT: restricted     # government-issued international identity document, same tier as CNIC
