@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `4a703b3`.
+commit `8ea3b96`.
 
 ## Overview
 
@@ -36,7 +36,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
 
 ```
 engine/
-  detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, base.py
+  detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, passport.py, base.py
   connectors/      file.py, db.py, s3.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
@@ -86,9 +86,10 @@ does drop a match when a different, more confident detector's match fully contai
 | `NTN` | 7 digits [+ check digit] — the *company/business* NTN format; an individual's NTN is their CNIC (see [Known behaviors](#known-behaviors)) | Weighted check-digit (heuristic — FBR publishes no official algorithm) | "NTN" / "FBR" nearby |
 | `MOBILE_PK` | `03XX-XXXXXXX` / `03XX XXXXXXX` / `03XXXXXXXXX`, the trailing 7 digits either as one block or split 3+4 (`03XX-XXX-XXXX` / `03XX XXX XXXX`) — same with a `+92` or `0092` prefix (`0092` is the "00 + country code" manual-dial alternative to `+92`) | PTA operator prefix in one of three blocks: 300–349 (established), 350–359, 370–379 (newer allocations — not exhaustive, PTA keeps adding blocks) | "mobile" / "call" / "WhatsApp" nearby |
 | `MRN` | Label + value (see below) | ≥3 digits present, not a degenerate repeated value | Fuller label ("Patient ID", "Medical Record Number") self-satisfies; terser "MRN"/"MR#" needs a second nearby keyword |
+| `PASSPORT` | `PA` + 7 digits (case-insensitive), e.g. `PA1234567` — the ordinary-passport series; other passport types (official, diplomatic) may use other prefixes not covered here | Not a degenerate repeated value (heuristic — no publicly documented checksum for the plain 9-character number; the ICAO 9303 MRZ check digit applies to the machine-readable zone, not how a passport number is normally written) | "passport" / "travel document" / "MRZ" nearby |
 
 **Confidence** is always one of `low` / `medium` / `high`, assigned by the same three-tier rule across
-all five detectors:
+all six detectors:
 
 - format match only → `low`
 - format match + passing structural/checksum validation → `medium`
@@ -101,15 +102,16 @@ tracking codes, and plenty of other 13-digit values exist - so it stays at `low`
 valid, only reaching `high` with a context keyword nearby. The dashed form's grouping is itself strong
 enough structural signal to still reach `medium` without context, same as before.
 
-**`MRN` is architecturally different from the other four.** CNIC/IBAN/NTN/mobile numbers all have *some*
-publicly documented format to validate independently of context (NADRA, ISO 13616, PTA ranges, or at
-least FBR's unofficial convention). No such thing exists for a medical record number in Pakistan - every
-hospital assigns its own scheme. So unlike the others, `MRN`'s regex *requires* an explicit label (`MRN`,
-`MR#`, `MR No`, `Medical Record Number`, `Patient ID`, ...) immediately before the value; a bare number
-alone never matches, because there'd be no way to distinguish it from any other number in the text. The
-"validation" tier is a plausibility heuristic (enough digits, not degenerate), not a real checksum -
-same honesty tradeoff as `NTN`'s heuristic check digit, just with less to hold onto since there's no
-publicly documented scheme to approximate at all.
+**`MRN` is architecturally different from the other five.** CNIC/IBAN/NTN/mobile/passport numbers all have
+*some* format to validate independently of context (NADRA, ISO 13616, PTA ranges, FBR's unofficial
+convention, or - for `PASSPORT` - at least a fixed 2-letter-prefix-plus-7-digit shape, even without a
+public checksum). No such thing exists for a medical record number in Pakistan - every hospital assigns
+its own scheme. So unlike the others, `MRN`'s regex *requires* an explicit label (`MRN`, `MR#`, `MR No`,
+`Medical Record Number`, `Patient ID`, ...) immediately before the value; a bare number alone never
+matches, because there'd be no way to distinguish it from any other number in the text. The "validation"
+tier is a plausibility heuristic (enough digits, not degenerate), not a real checksum - same honesty
+tradeoff as `NTN`'s heuristic check digit, just with less to hold onto since there's no publicly
+documented scheme to approximate at all.
 
 `engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector, drops
 any match a different, strictly-more-confident detector's match fully contains (see
@@ -551,19 +553,29 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   trigger multiple detectors on overlapping spans - e.g. the tail of a dashed CNIC (`...-1234567-1`) or the
   last 7 digits of a `MOBILE_PK` number (`0300-`**`1234567`**) also matches the bare-7-digits `NTN`
   pattern. Each detector still answers "does this look like *my* type of data" independently, but
-  `detect_all` (`engine/detectors/__init__.py`) now drops a match when a *different* detector's match fully
-  contains its span **and** is strictly more confident about it - so a High-confidence `CNIC`/`MOBILE_PK`
-  match suppresses the Low-confidence `NTN` guess buried inside it, rather than both showing up as if
+  `detect_all` (`engine/detectors/__init__.py`, `_is_outclassed`) drops a match when a *different*
+  detector's match fully contains its span **and** is at least as confident about it - so a High-confidence
+  `CNIC`/`MOBILE_PK` match suppresses the `NTN` guess buried inside it, rather than both showing up as if
   they were two independent findings about two different pieces of data. This was a real, reported
-  confusion (2026-08-08: a plain phone number scan showed a spurious `NTN` match and got over-classified to
-  `confidential` as a result) fixed by this suppression rule - see the fix and the tradeoff it changes
-  below. Suppression is narrow on purpose: same-detector matches never suppress each other, non-containing
-  matches never suppress each other, and *equal*-confidence matches never suppress each other either (ties
-  aren't evidence one detector is more right than the other) - only "a different detector explained these
-  *exact* digits with strictly more confidence than I could muster on my own" triggers it. A genuinely
-  standalone coincidental number (nothing else in the text explains those digits) still gets its
-  Low-confidence flag; that "fail toward over-classifying for truly ambiguous data" tradeoff is unchanged,
-  only the double-counting-the-same-digits case was fixed.
+  confusion, fixed in two passes:
+  - **2026-08-08, first pass**: a plain phone number scan showed a spurious `NTN` match and got
+    over-classified to `confidential` as a result. Fixed with a rule requiring the containing match to be
+    *strictly* more confident - which covered this case, since the incidental `NTN` match was Low and the
+    phone number was High.
+  - **2026-08-08, second pass, same day**: that strict-inequality rule turned out to have a gap. Structured
+    text with fields close together - `"CNIC: 30001-1000001-2 NTN: 1000001-1"` - let the **second** field's
+    `"NTN:"` label fall inside the *first* field's incidental CNIC-tail match's own 40-char keyword window,
+    pushing that spurious match to High too - a tie with the CNIC's own High confidence, which the strict
+    rule didn't suppress. Fixed by splitting the rule: a containing match strictly larger than what it
+    contains only needs to be *at least as* confident to suppress it (this is what actually fixes the
+    labeled-fields case); an *identical*-span match still needs to be *strictly* more confident, so two
+    detectors independently agreeing on the exact same span at equal confidence are still both kept, not
+    treated as a coincidental tie to drop.
+  - Suppression stays narrow in every other respect: same-detector matches never suppress each other, and
+    non-containing matches never suppress each other. A genuinely standalone coincidental number (nothing
+    else in the text explains those digits) still gets its Low-confidence flag; that "fail toward
+    over-classifying for truly ambiguous data" tradeoff is unchanged - only the double-counting-the-same-
+    digits case (in its two forms above) was fixed.
 - **An individual's NTN is their CNIC, not a separate number.** FBR uses the 13-digit CNIC itself as the
   NTN for individual taxpayers (only companies/AOPs get a distinct 7-digit NTN) - confirmed via research
   during the 2026-08-07 detector format review. The `NTN` detector's 7-digit pattern deliberately isn't
