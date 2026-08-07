@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `2b7af5b`.
+commit `3baf4c5`.
 
 ## Overview
 
@@ -46,6 +46,7 @@ api/
   tasks.py          Celery app + one task per connector (scan_file/db/s3_task, plus scan_s3_prefix_task)
   history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
   jobs.py           Postgres-backed jobs table: records what was submitted, not its status (see below)
+  db.py             shared asyncpg.Pool, keyed by event loop - see Connection pooling
   config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS)
   tests/
 policies/
@@ -242,7 +243,8 @@ caller-supplied text, effectively instant, and a queue would only add latency.
   endpoint's logic exactly (`scan_s3_prefix_task` has no sync endpoint to mirror — it's async-only, since
   scanning N objects is exactly the kind of work the queue exists for), but return a plain
   JSON-serializable `dict` instead of a Pydantic model (Celery results must be JSON-safe). `scan_db_task`
-  bridges the async `asyncpg` connector into Celery's sync task context via `asyncio.run(...)`.
+  bridges the async `asyncpg` connector into Celery's sync task context via `_run_coro(...)` (see
+  [Connection pooling](#connection-pooling-apidbpy) below — this used to be a bare `asyncio.run(...)`).
 - **Prefix scans cap at N objects, they don't paginate for the caller.** `max_objects` (default 500, cap
   5000) bounds a single job's worst case instead of a continuation-token API — a prefix bigger than the
   cap comes back with `truncated: true` so the caller knows the result is partial, rather than silently
@@ -263,6 +265,48 @@ caller-supplied text, effectively instant, and a queue would only add latency.
 `DATABASE_URL`, `SCAN_HISTORY_RETENTION_DAYS`) shared between `api/main.py`, `api/tasks.py`, and
 `api/history.py`, so they don't drift.
 
+## Connection pooling (`api/db.py`)
+
+`api/history.py` and `api/jobs.py` write to Postgres on every scan and every job submission — the two
+highest-volume write paths in the system. Until this pass, each call opened a brand new connection and
+closed it when done ("one connection per call, no pool" — this doc used to say exactly that, and flagged
+it as the thing to revisit if write volume grew). `api/db.py` replaces that with a shared `asyncpg.Pool`,
+reused across both tables' writes.
+
+- **Pooling only pays off if the same event loop keeps calling in** — an `asyncpg.Pool` is bound to the
+  loop it was created on, and reusing it from a different loop raises. Before this pass, both call sites
+  that mattered most created a *fresh* loop on every single write via `asyncio.run(...)`: three `def`
+  endpoints in `api/main.py` ran in FastAPI's threadpool with no event loop of their own, and every Celery
+  task in `api/tasks.py` wrapped its own Postgres write in its own `asyncio.run(...)`. A pool would have
+  been created and immediately discarded on every call in both places — strictly worse than the old code,
+  not better. Making pooling actually work required two changes alongside `api/db.py` itself:
+  - **`api/main.py`**: `POST /scan`, `POST /scan/s3`, `POST /scan/s3/async`, and `POST /scan/s3/prefix/async`
+    are now `async def` instead of a plain `def` — they run on and share uvicorn's one persistent event
+    loop, the same loop every other endpoint already used, instead of getting a fresh throwaway loop from
+    FastAPI's threadpool. `/scan/s3`'s one genuinely blocking call (`s3_connector.fetch_object_text` —
+    boto3 has no async client) is now explicitly pushed onto a thread with `run_in_threadpool` instead of
+    the whole endpoint running there, preserving the original non-blocking guarantee while letting
+    everything else — crucially the history write — stay on the shared loop.
+  - **`api/tasks.py`**: every task's Postgres write now goes through a `_run_coro(...)` helper that reuses
+    one event loop for the worker process's entire lifetime (`loop.run_until_complete(coro)`), instead of
+    `asyncio.run(coro)` tearing the loop down after each task. Safe specifically because Celery's default
+    prefork pool runs one task at a time per worker process — nothing else can be driving that loop
+    concurrently. (A `--pool=threads`/`--pool=gevent` worker would break that assumption; nothing in this
+    deployment uses either.)
+- **The pool cache is keyed by the running event loop** (a `WeakKeyDictionary`, not a single global), which
+  is what keeps the above safe even where a persistent loop *isn't* guaranteed — most notably
+  `api/tests/`'s many standalone `asyncio.run(...)` calls and bare `TestClient(app)` requests, each of
+  which (absent an explicit `with TestClient(app) as client:` block) gets its own fresh loop per call,
+  confirmed empirically before relying on it. Those paths still get a working result — one connection,
+  discarded along with their loop — rather than crashing against a pool bound to an already-closed loop.
+- **Pool sizing** (`min_size=1, max_size=10`) is a reasonable starting cap, not something measured against
+  real load — revisit once there's an actual concurrent-write volume to tune against, same spirit as the
+  connection-per-call choice it replaces.
+- **Schema creation moved from "every call" to "once per process".** `history._ensure_schema` /
+  `jobs._ensure_schema` now check a module-level flag before running `CREATE TABLE/INDEX IF NOT EXISTS`,
+  instead of running it unconditionally on every acquired connection — harmless either way (`IF NOT
+  EXISTS`), just no longer worth paying for once a process already knows the table's there.
+
 ## Job tracking (`api/jobs.py`)
 
 Celery/Redis has no built-in way to list "every job ID that was ever submitted" - `AsyncResult` can only
@@ -279,10 +323,11 @@ table, written once at submission time by each of the four async endpoints (righ
 - **Source metadata follows the same no-secrets convention as `scan_history`.** The DB job's `source` is
   `{"table", "columns"}` - no DSN, mirroring `history.record_scan`'s existing DSN-free convention for the
   same scan type.
-- **Same self-creating-schema, one-connection-per-call, fire-and-forget, and piggybacked-retention
-  patterns as `api/history.py`** (see below) - reusing `SCAN_HISTORY_RETENTION_DAYS` rather than adding a
-  second retention knob for what's still an audit-adjacent table, not because job submissions and scan
-  results have identical retention *requirements*, just that nothing so far has demanded they diverge.
+- **Same self-creating-schema, shared connection pool, fire-and-forget, and piggybacked-retention patterns
+  as `api/history.py`** (see [Connection pooling](#connection-pooling-apidbpy) above and
+  [Scan history](#scan-history-apihistorypy) below) - reusing `SCAN_HISTORY_RETENTION_DAYS` rather than
+  adding a second retention knob for what's still an audit-adjacent table, not because job submissions and
+  scan results have identical retention *requirements*, just that nothing so far has demanded they diverge.
 - **`GET /jobs`'s `result` field is a trimmed summary, not the full match list.** `{"classification",
   "match_count"}` on success or `{"error"}` on failure - `GET /jobs/{id}` still returns the full matches
   array for the single-job polling case (`NewScanPage` needs it to render results inline), but a list
@@ -302,17 +347,17 @@ their result dict.
   kind of thing was found and where*, never the sensitive value itself. This was a deliberate call: a
   classification tool's own audit log becoming a second copy of the sensitive data it found would be a
   real risk, not just an inconvenience.
-- **Schema is self-creating.** `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` run before
-  every connection's real work (inside `_connect()`), rather than as a separate migration step or a
-  startup hook. Avoids a race between the `api` and `worker` containers over which one creates the table
-  first, at the cost of two cheap no-op DDL statements per call once the table already exists.
-- **One connection per call, no pool.** Simplest thing that works for this pass's scan volume - revisit
-  with a real `asyncpg` pool if write volume grows enough for per-call connection overhead to matter.
+- **Schema is self-creating.** `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` run once per
+  process (via `_ensure_schema`, see [Connection pooling](#connection-pooling-apidbpy) above), rather than
+  as a separate migration step or a startup hook. Avoids a race between the `api` and `worker` containers
+  over which one creates the table first — both simply run the (idempotent) DDL the first time either one
+  needs the table.
+- **Connections are pooled**, not opened fresh per call — see [Connection pooling](#connection-pooling-apidbpy)
+  above for the pool itself and the loop-reuse changes elsewhere that make it actually pay off.
 - **Retention is piggybacked on writes, not a scheduled job.** `record_scan` runs a
   `DELETE FROM scan_history WHERE created_at < now() - make_interval(days => N)` (N = `SCAN_HISTORY_
   RETENTION_DAYS`, default 90, in `api/config.py`) immediately before its own `INSERT`, on every call.
-  No Celery Beat, no cron container - just reusing the write path that already exists, same "simplest
-  thing that works" reasoning as the connection-per-call choice above. The tradeoff: cleanup only happens
+  No Celery Beat, no cron container - just reusing the write path that already exists. The tradeoff: cleanup only happens
   when scans are actively occurring (fine for an audit table - nobody's checking retention on a system
   nobody's using), and the existing `created_at` index keeps the `DELETE` cheap even when it matches
   nothing. A cleanup failure is logged and swallowed, same as the write itself - it must never block

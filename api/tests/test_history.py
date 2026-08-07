@@ -79,7 +79,9 @@ def test_list_scans_filters_by_scan_type_and_orders_newest_first():
 
 
 def test_record_scan_never_raises_on_connection_failure(monkeypatch):
-    monkeypatch.setattr(history, "DATABASE_URL", "postgresql://nope:nope@localhost:1/nope")
+    from api import db
+
+    monkeypatch.setattr(db, "DATABASE_URL", "postgresql://nope:nope@localhost:1/nope")
     # Should log and return, not raise, even though this DSN can't possibly connect.
     asyncio.run(
         history.record_scan(str(uuid.uuid4()), "text", "sync", "default", "public", [], source={})

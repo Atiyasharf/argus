@@ -5,7 +5,8 @@ from typing import Any, Dict, List
 
 import asyncpg
 
-from api.config import DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS
+from api.config import SCAN_HISTORY_RETENTION_DAYS
+from api.db import get_pool
 
 logger = logging.getLogger("argus.jobs")
 
@@ -20,15 +21,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 """
 _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_jobs_submitted_at ON jobs (submitted_at DESC)"
 
+# Same reasoning as history._schema_ready: schema is per-database, so this only
+# needs to run once per process even though many pooled connections pass through
+# _ensure_schema below.
+_schema_ready = False
 
-async def _connect() -> asyncpg.Connection:
-    conn = await asyncpg.connect(DATABASE_URL)
+
+async def _ensure_schema(conn: asyncpg.pool.PoolConnectionProxy) -> None:
+    global _schema_ready
+    if _schema_ready:
+        return
     await conn.execute(_CREATE_TABLE_SQL)
     await conn.execute(_CREATE_INDEX_SQL)
-    return conn
+    _schema_ready = True
 
 
-async def _delete_expired(conn: asyncpg.Connection) -> None:
+async def _delete_expired(conn: asyncpg.pool.PoolConnectionProxy) -> None:
     """Same piggyback-on-writes retention as scan_history, reusing its retention
     window rather than introducing a second knob for what's still an audit-adjacent
     table - a submitted-job record is no more sensitive to keep around than a
@@ -44,32 +52,33 @@ async def record_job(job_id: str, scan_type: str, policy: str, source: Dict[str,
     the caller's request - the Celery task is already enqueued by the time this
     runs - so a tracking-write failure must not surface as a job-submission failure."""
     try:
-        conn = await _connect()
+        pool = await get_pool()
     except Exception:
         logger.exception("Could not connect to Postgres to record job submission")
         return
 
     try:
-        await _delete_expired(conn)
-    except Exception:
-        logger.exception("Could not delete expired job records")
+        async with pool.acquire() as conn:
+            await _ensure_schema(conn)
 
-    try:
-        await conn.execute(
-            """
-            INSERT INTO jobs (id, scan_type, policy, source)
-            VALUES ($1, $2, $3, $4::jsonb)
-            ON CONFLICT (id) DO NOTHING
-            """,
-            uuid.UUID(job_id),
-            scan_type,
-            policy,
-            json.dumps(source),
-        )
+            try:
+                await _delete_expired(conn)
+            except Exception:
+                logger.exception("Could not delete expired job records")
+
+            await conn.execute(
+                """
+                INSERT INTO jobs (id, scan_type, policy, source)
+                VALUES ($1, $2, $3, $4::jsonb)
+                ON CONFLICT (id) DO NOTHING
+                """,
+                uuid.UUID(job_id),
+                scan_type,
+                policy,
+                json.dumps(source),
+            )
     except Exception:
         logger.exception("Could not write job submission record")
-    finally:
-        await conn.close()
 
 
 def _row_to_dict(row: asyncpg.Record) -> Dict[str, Any]:
@@ -87,12 +96,11 @@ async def list_jobs(limit: int = 50) -> List[Dict[str, Any]]:
     here and must be read from Celery's own result backend (see GET /jobs and
     GET /jobs/{id} in api/main.py), so there's exactly one source of truth for
     whether a job is pending/started/succeeded/failed."""
-    conn = await _connect()
-    try:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await _ensure_schema(conn)
         rows = await conn.fetch(
             "SELECT id, scan_type, policy, source, submitted_at FROM jobs ORDER BY submitted_at DESC LIMIT $1",
             limit,
         )
         return [_row_to_dict(row) for row in rows]
-    finally:
-        await conn.close()

@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -6,6 +5,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import asyncpg
 from celery.result import AsyncResult
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api import history, jobs
@@ -177,13 +177,13 @@ def health() -> dict:
 
 
 @app.post("/scan", response_model=ScanResponse)
-def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
+async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     _validate_policy(policy)
     matches = detect_all(request.text)
     tiers, overall = _classify(matches, policy)
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
-    asyncio.run(history.record_scan(scan_id, "text", "sync", policy, overall.value, match_dicts, source={}))
+    await history.record_scan(scan_id, "text", "sync", policy, overall.value, match_dicts, source={})
     return ScanResponse(
         scan_id=scan_id,
         policy=policy,
@@ -233,14 +233,22 @@ async def scan_file_async(file: UploadFile = File(...), policy: str = "default")
 
 
 @app.post("/scan/s3", response_model=S3ScanResponse)
-def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
-    # Deliberately a sync `def`, not `async def`: boto3 is a blocking client, and FastAPI
-    # runs sync path operations in a threadpool automatically, so this can't stall the
-    # event loop the way an `await`-free blocking call inside `async def` would.
+async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
+    # `async def`, with the blocking boto3 call explicitly pushed onto a thread via
+    # run_in_threadpool - boto3 itself has no async client, so this is the one part
+    # of the endpoint that would otherwise stall the event loop. Everything else
+    # (including the history write) runs directly on the loop, which is what lets
+    # it share the same connection pool as every other endpoint (see api/db.py) -
+    # a plain `def` here would run in FastAPI's threadpool with no event loop of
+    # its own, needing a fresh one (and thus a fresh, unshared pool) per call.
     _validate_policy(policy)
     try:
-        text = s3_connector.fetch_object_text(
-            request.bucket, request.key, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME
+        text = await run_in_threadpool(
+            s3_connector.fetch_object_text,
+            request.bucket,
+            request.key,
+            endpoint_url=S3_ENDPOINT_URL,
+            region_name=S3_REGION_NAME,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -249,18 +257,14 @@ def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
     tiers, overall = _classify(matches, policy)
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
-    # asyncio.run is safe here: FastAPI runs sync `def` path operations in a
-    # threadpool worker thread, which has no event loop of its own.
-    asyncio.run(
-        history.record_scan(
-            scan_id,
-            "s3",
-            "sync",
-            policy,
-            overall.value,
-            match_dicts,
-            source={"bucket": request.bucket, "key": request.key},
-        )
+    await history.record_scan(
+        scan_id,
+        "s3",
+        "sync",
+        policy,
+        overall.value,
+        match_dicts,
+        source={"bucket": request.bucket, "key": request.key},
     )
     return S3ScanResponse(
         scan_id=scan_id,
@@ -273,26 +277,20 @@ def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
 
 
 @app.post("/scan/s3/async", response_model=JobResponse)
-def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
+async def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
     _validate_policy(policy)
     task = scan_s3_task.delay(request.bucket, request.key, policy)
-    # scan_s3_async is a sync `def`, run in FastAPI's threadpool - no event loop
-    # of its own, so asyncio.run is safe here (same reasoning as scan_s3 above).
-    asyncio.run(jobs.record_job(task.id, "s3", policy, source={"bucket": request.bucket, "key": request.key}))
+    await jobs.record_job(task.id, "s3", policy, source={"bucket": request.bucket, "key": request.key})
     return JobResponse(job_id=task.id)
 
 
 @app.post("/scan/s3/prefix/async", response_model=JobResponse)
-def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") -> JobResponse:
+async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") -> JobResponse:
     # Async only: scanning a whole prefix is exactly the kind of work the queue
     # exists for, and /scan/s3 stays simple for the single-object case.
     _validate_policy(policy)
     task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects, policy)
-    asyncio.run(
-        jobs.record_job(
-            task.id, "s3_prefix", policy, source={"bucket": request.bucket, "prefix": request.prefix}
-        )
-    )
+    await jobs.record_job(task.id, "s3_prefix", policy, source={"bucket": request.bucket, "prefix": request.prefix})
     return JobResponse(job_id=task.id)
 
 

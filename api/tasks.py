@@ -22,6 +22,25 @@ celery_app.conf.update(
     result_expires=60 * 60 * 24,  # Redis is the result store for this pass, not a durable audit log
 )
 
+_worker_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _run_coro(coro: Any) -> Any:
+    """Runs a coroutine on one event loop reused for this worker process's entire
+    lifetime, instead of asyncio.run()'s create-a-loop-then-close-it-per-call
+    pattern - that pattern tore down the loop (and any connection pool bound to
+    it, see api/db.py) after every single task, making pooling pointless for
+    exactly the highest-volume write path in the system. Safe under Celery's
+    default prefork pool: each worker process runs one task at a time, so nothing
+    else can be driving this loop concurrently. A non-default `--pool=threads` or
+    `--pool=gevent` worker would violate that assumption and would need a
+    different bridge (e.g. one loop per thread) - noted here since nothing else
+    in this codebase currently exercises those pool types."""
+    global _worker_loop
+    if _worker_loop is None or _worker_loop.is_closed():
+        _worker_loop = asyncio.new_event_loop()
+    return _worker_loop.run_until_complete(coro)
+
 
 def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
     tiers = classify_matches(matches, policy=policy)
@@ -54,7 +73,7 @@ def scan_file_task(self, filename: str, content_b64: str, policy: str = "default
     matches = detect_all(text)
     tiers, overall = _classify(matches, policy)
     match_dicts = _match_dicts(matches, tiers)
-    asyncio.run(
+    _run_coro(
         history.record_scan(
             scan_id, "file", "async", policy, overall.value, match_dicts, source={"filename": filename}
         )
@@ -116,7 +135,7 @@ def scan_db_task(
             "matches": match_dicts,
         }
 
-    return asyncio.run(_run())
+    return _run_coro(_run())
 
 
 @celery_app.task(name="argus.scan_s3", bind=True)
@@ -130,7 +149,7 @@ def scan_s3_task(self, bucket: str, key: str, policy: str = "default") -> Dict[s
     matches = detect_all(text)
     tiers, overall = _classify(matches, policy)
     match_dicts = _match_dicts(matches, tiers)
-    asyncio.run(
+    _run_coro(
         history.record_scan(
             scan_id, "s3", "async", policy, overall.value, match_dicts, source={"bucket": bucket, "key": key}
         )
@@ -171,7 +190,7 @@ def scan_s3_prefix_task(
         }
         for match, tier in zip(matches, tiers)
     ]
-    asyncio.run(
+    _run_coro(
         history.record_scan(
             scan_id,
             "s3_prefix",

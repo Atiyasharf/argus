@@ -31,8 +31,9 @@ requires_db = pytest.mark.skipif(
 async def _seed_job_with_age(job_id: str, days_old: int) -> None:
     """Inserts directly via raw SQL (bypassing record_job) so submitted_at can be
     backdated - record_job always uses now(), which can't test expiry directly."""
-    conn = await jobs._connect()
-    try:
+    pool = await jobs.get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(jobs._CREATE_TABLE_SQL)
         await conn.execute(
             """
             INSERT INTO jobs (id, scan_type, policy, source, submitted_at)
@@ -41,8 +42,6 @@ async def _seed_job_with_age(job_id: str, days_old: int) -> None:
             uuid.UUID(job_id),
             days_old,
         )
-    finally:
-        await conn.close()
 
 
 @requires_db
@@ -70,7 +69,9 @@ def test_list_jobs_orders_newest_first():
 
 
 def test_record_job_never_raises_on_connection_failure(monkeypatch):
-    monkeypatch.setattr(jobs, "DATABASE_URL", "postgresql://nope:nope@localhost:1/nope")
+    from api import db
+
+    monkeypatch.setattr(db, "DATABASE_URL", "postgresql://nope:nope@localhost:1/nope")
     # Should log and return, not raise, even though this DSN can't possibly connect.
     asyncio.run(jobs.record_job(str(uuid.uuid4()), "file", "default", source={}))
 

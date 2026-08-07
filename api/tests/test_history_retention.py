@@ -31,8 +31,9 @@ requires_db = pytest.mark.skipif(
 async def _seed_row_with_age(scan_id: str, days_old: int) -> None:
     """Inserts directly via raw SQL (bypassing record_scan) so created_at can be
     backdated - record_scan always uses now(), which can't test expiry directly."""
-    conn = await history._connect()
-    try:
+    pool = await history.get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(history._CREATE_TABLE_SQL)
         await conn.execute(
             """
             INSERT INTO scan_history (id, scan_type, mode, policy, classification, match_count, source, matches, created_at)
@@ -41,8 +42,6 @@ async def _seed_row_with_age(scan_id: str, days_old: int) -> None:
             uuid.UUID(scan_id),
             days_old,
         )
-    finally:
-        await conn.close()
 
 
 @requires_db
