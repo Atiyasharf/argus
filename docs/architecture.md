@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `22a25ce`.
+commit `a12423d`.
 
 ## Overview
 
@@ -45,7 +45,7 @@ api/
                     /jobs/{id}, /scans, /scans/{id}
   tasks.py          Celery app + one task per connector (scan_file/db/s3_task, plus scan_s3_prefix_task)
   history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
-  config.py         shared env-var reads (S3_ENDPOINT_URL, S3_REGION_NAME, REDIS_URL, DATABASE_URL)
+  config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS)
   tests/
 policies/
   default.yaml      baseline pack, used when no `policy` query param is given
@@ -257,7 +257,8 @@ caller-supplied text, effectively instant, and a queue would only add latency.
   `/scan/file` (sync) beyond what FastAPI/uvicorn already tolerate, since that path never touches Redis.
 
 `api/config.py` holds the environment-variable reads (`S3_ENDPOINT_URL`, `S3_REGION_NAME`, `REDIS_URL`,
-`DATABASE_URL`) shared between `api/main.py` and `api/tasks.py`, so the two don't drift.
+`DATABASE_URL`, `SCAN_HISTORY_RETENTION_DAYS`) shared between `api/main.py`, `api/tasks.py`, and
+`api/history.py`, so they don't drift.
 
 ## Scan history (`api/history.py`)
 
@@ -278,6 +279,15 @@ their result dict.
   first, at the cost of two cheap no-op DDL statements per call once the table already exists.
 - **One connection per call, no pool.** Simplest thing that works for this pass's scan volume - revisit
   with a real `asyncpg` pool if write volume grows enough for per-call connection overhead to matter.
+- **Retention is piggybacked on writes, not a scheduled job.** `record_scan` runs a
+  `DELETE FROM scan_history WHERE created_at < now() - make_interval(days => N)` (N = `SCAN_HISTORY_
+  RETENTION_DAYS`, default 90, in `api/config.py`) immediately before its own `INSERT`, on every call.
+  No Celery Beat, no cron container - just reusing the write path that already exists, same "simplest
+  thing that works" reasoning as the connection-per-call choice above. The tradeoff: cleanup only happens
+  when scans are actively occurring (fine for an audit table - nobody's checking retention on a system
+  nobody's using), and the existing `created_at` index keeps the `DELETE` cheap even when it matches
+  nothing. A cleanup failure is logged and swallowed, same as the write itself - it must never block
+  recording the scan that triggered it.
 - **Recording never breaks the scan.** `record_scan` catches its own exceptions and logs (via the stdlib
   `logging` module) rather than raising - a Postgres hiccup should not turn a successful scan into a
   failed API response. This is also why `record_scan` is fire-and-forget: nothing downstream depends on
@@ -401,11 +411,9 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   pack's YAML and in `policies/README.md`.
 - **Connection pooling for scan history writes.** `api/history.py` opens a fresh Postgres connection per
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
-- **Retention/deletion policy for scan history.** Rows in `scan_history` are kept indefinitely today -
-  no TTL, no archival, no delete endpoint.
-- **Browser verification of the async toggle and S3 Prefix tab.** Confirmed at the HTTP level, including
-  a real round trip through a live Celery worker and a real prefix scan with mixed content, but not yet
-  visually confirmed in a live browser the way the rest of the dashboard has been.
+- **A manual per-record delete.** Retention now expires rows automatically after
+  `SCAN_HISTORY_RETENTION_DAYS`, but there's no `DELETE /scans/{id}` for removing a specific record on
+  demand before it would naturally expire.
 - **A jobs list/history view.** Once a background job resolves it's already visible via `GET /scans`
   (same `scan_id`/`job_id`), but there's no dedicated "in-flight and recent jobs" view - the New Scan page
   only tracks whichever single job it just submitted, and navigating away loses that.

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 import asyncpg
 
-from api.config import DATABASE_URL
+from api.config import DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS
 
 logger = logging.getLogger("argus.history")
 
@@ -40,6 +40,17 @@ def _strip_matched_text(match: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in match.items() if key != "text"}
 
 
+async def _delete_expired(conn: asyncpg.Connection) -> None:
+    """Retention enforcement, piggybacked on every write rather than a separate
+    scheduled job - no new infrastructure needed, and the created_at index makes
+    this cheap even when it deletes nothing. Runs opportunistically: cleanup only
+    happens when scans are actively occurring, which is fine for an audit table."""
+    await conn.execute(
+        "DELETE FROM scan_history WHERE created_at < now() - make_interval(days => $1)",
+        SCAN_HISTORY_RETENTION_DAYS,
+    )
+
+
 async def record_scan(
     scan_id: str,
     scan_type: str,
@@ -57,6 +68,12 @@ async def record_scan(
     except Exception:
         logger.exception("Could not connect to Postgres to record scan history")
         return
+
+    try:
+        await _delete_expired(conn)
+    except Exception:
+        # Not fatal - a failed cleanup pass shouldn't block recording this scan.
+        logger.exception("Could not delete expired scan history rows")
 
     try:
         await conn.execute(
