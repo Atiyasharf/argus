@@ -124,3 +124,7 @@ export function listScans(options: { limit?: number; scanType?: ScanType | 'all'
 export function getScan(id: string): Promise<ScanHistoryDetail> {
   return request<ScanHistoryDetail>(`/scans/${encodeURIComponent(id)}`)
 }
+
+export function deleteScan(id: string): Promise<{ deleted: boolean; id: string }> {
+  return request<{ deleted: boolean; id: string }>(`/scans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

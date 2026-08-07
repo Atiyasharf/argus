@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router'
-import { ApiError, getScan } from '../api'
+import { Link, useNavigate, useParams } from 'react-router'
+import { ApiError, deleteScan, getScan } from '../api'
 import type { ScanHistoryDetail } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 import MatchesTable from '../components/MatchesTable'
 
 export default function HistoryDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [scan, setScan] = useState<ScanHistoryDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     if (!id) return
@@ -27,11 +29,37 @@ export default function HistoryDetailPage() {
     }
   }, [id])
 
+  async function handleDelete() {
+    if (!id) return
+    if (!window.confirm('Delete this scan record? This cannot be undone.')) return
+    setDeleting(true)
+    setError(null)
+    try {
+      await deleteScan(id)
+      navigate('/scans')
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not delete this scan.')
+      setDeleting(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <Link to="/scans" className="text-sm text-[var(--accent-ink)] hover:underline">
-        ← Back to history
-      </Link>
+      <div className="flex items-center justify-between">
+        <Link to="/scans" className="text-sm text-[var(--accent-ink)] hover:underline">
+          ← Back to history
+        </Link>
+        {scan && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            disabled={deleting}
+            className="rounded-md border border-[var(--tier-restricted)] px-3 py-1.5 text-sm text-[var(--tier-restricted)] hover:bg-[var(--tier-restricted-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {deleting ? 'Deleting…' : 'Delete scan'}
+          </button>
+        )}
+      </div>
 
       {error && (
         <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">

@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `8953458`.
+commit `a191c2f`.
 
 ## Overview
 
@@ -342,7 +342,10 @@ CVE). Three views:
 - **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
   table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
   above), `types.ts`'s `HistoryMatch` type has no `text` field at all - the UI can't accidentally render
-  something that was never sent to it.
+  something that was never sent to it. A **Delete scan** button calls `DELETE /scans/{id}`, gated behind a
+  native `window.confirm()` prompt since the deletion is irreversible; on success it navigates back to
+  `/scans`, and a failed delete surfaces through the same inline error banner the page already uses for a
+  failed load.
 
 **How it talks to the API**: every request goes through `/api/...`, not directly to port 8000. In the
 built container, `nginx.conf` proxies `/api/` to `http://api:8000/` (stripping the prefix) and falls back
@@ -359,7 +362,9 @@ and the Database/S3 single-object tabs have both been through this full cycle an
 The async "run in background" toggle and the S3 Prefix tab were HTTP-level verified the same way -
 including a real round trip through a live Celery worker (submit → poll → resolved job, `scan_id`
 matching `job_id`) and a real prefix scan against mixed content (skip-on-error, `key`-tagged matches) -
-but have **not yet** been separately confirmed in a live browser.
+but have **not yet** been separately confirmed in a live browser. The History detail page's **Delete scan**
+button has likewise been HTTP-level verified (submit → confirm in history → `DELETE` through the same
+`/api` proxy path the button uses → confirm 404 afterward) but not yet clicked in a live browser.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast
