@@ -5,7 +5,13 @@ from .base import Confidence, Match, has_nearby_keyword
 
 NAME = "NTN"
 
-# 7 digits, optionally followed by a hyphen and a single check digit.
+# 7 digits, optionally followed by a hyphen and a single check digit. This is
+# the *company/business* NTN format. For individual taxpayers, FBR uses the
+# 13-digit CNIC itself as the NTN (not a separate number) - that case doesn't
+# need a pattern here, since the CNIC detector already matches the same
+# digit run at its own (higher, `restricted`) tier. It'll be labeled "CNIC"
+# rather than "NTN" in an individual-tax context, but nothing goes
+# undetected or under-classified as a result.
 PATTERN = re.compile(r"\b\d{7}(-\d)?\b")
 
 CONTEXT_KEYWORDS = ["ntn", "fbr", "national tax number", "tax registration"]

@@ -64,3 +64,46 @@ def test_space_after_country_code_only():
 
 def test_no_match_in_unrelated_text():
     assert mobile.detect("Nothing sensitive here.") == []
+
+
+def test_0092_international_format_valid_prefix():
+    text = "Reachable at 00923211234567 for verification."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "00923211234567"
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_0092_with_space_after_country_code():
+    text = "Call 0092 321 1234567 anytime."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "0092 321 1234567"
+    assert matches[0].confidence == Confidence.HIGH  # "Call" is a context keyword
+
+
+def test_newer_scom_prefix_is_valid():
+    text = "Logged number 0355-1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_newer_0370_block_prefix_is_valid():
+    text = "Logged number 0375-1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_unallocated_gap_prefix_still_low():
+    # 0365 falls in a gap between the confirmed 350-359 and 370-379 blocks -
+    # still matches (any 03XX shape does), just doesn't get the confidence bump.
+    text = "Logged number 0365-1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["valid_operator_prefix"] is False

@@ -42,3 +42,23 @@ def test_wrong_length_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert iban_pk.detect("Nothing sensitive here.") == []
+
+
+def test_space_grouped_print_format_is_detected():
+    # PK45 SCBL 0000 1234 5678 9012 - the standard ISO print grouping real
+    # bank statements/documents use, not the compact form.
+    spaced = "PK45 SCBL 0000 1234 5678 9012"
+    text = f"Please wire funds to IBAN {spaced}."
+    matches = iban_pk.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == spaced
+    assert matches[0].confidence == Confidence.HIGH
+    assert matches[0].metadata["checksum_valid"] is True
+
+
+def test_space_grouped_format_without_context_is_medium():
+    spaced = "PK45 SCBL 0000 1234 5678 9012"
+    text = f"Reference: {spaced} recorded in the ledger."
+    matches = iban_pk.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.MEDIUM

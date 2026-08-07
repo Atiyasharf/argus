@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `012438b`.
+commit `040c3a4`.
 
 ## Overview
 
@@ -82,9 +82,9 @@ detectors both match overlapping spans of the same text, both matches are return
 | Detector | Format | Validation | High confidence requires |
 |---|---|---|---|
 | `CNIC` | `XXXXX-XXXXXXX-X` or a plain 13-digit run | No single digit repeated 13x, region code (first digit) ≠ 0; the undashed form is also capped at `medium` even when valid (see below) | "CNIC" / "identity card" nearby |
-| `IBAN_PK` | `PK` + 2 + 4 letters + 16 digits | Real ISO 13616 mod-97 checksum | "IBAN" / "account number" nearby |
-| `NTN` | 7 digits [+ check digit] | Weighted check-digit (heuristic — FBR publishes no official algorithm) | "NTN" / "FBR" nearby |
-| `MOBILE_PK` | `03XX-XXXXXXX` / `03XX XXXXXXX` / `+923XX-XXXXXXX` / `+92 3XX XXXXXXX` (dash, space, or none) | PTA operator prefix in range 300–349 | "mobile" / "call" / "WhatsApp" nearby |
+| `IBAN_PK` | `PK` + 2 + 4 letters + 16 digits, compact or the standard ISO print grouping (`PK36 SCBL 0000 0011 2345 6702`) | Real ISO 13616 mod-97 checksum | "IBAN" / "account number" nearby |
+| `NTN` | 7 digits [+ check digit] — the *company/business* NTN format; an individual's NTN is their CNIC (see [Known behaviors](#known-behaviors)) | Weighted check-digit (heuristic — FBR publishes no official algorithm) | "NTN" / "FBR" nearby |
+| `MOBILE_PK` | `03XX-XXXXXXX` / `03XX XXXXXXX` / `+923XX-XXXXXXX` / `+92 3XX XXXXXXX` / `0092 3XX XXXXXXX` (dash, space, or none; `0092` is the "00 + country code" manual-dial alternative to `+92`) | PTA operator prefix in one of three blocks: 300–349 (established), 350–359, 370–379 (newer allocations — not exhaustive, PTA keeps adding blocks) | "mobile" / "call" / "WhatsApp" nearby |
 | `MRN` | Label + value (see below) | ≥3 digits present, not a degenerate repeated value | Fuller label ("Patient ID", "Medical Record Number") self-satisfies; terser "MRN"/"MR#" needs a second nearby keyword |
 
 **Confidence** is always one of `low` / `medium` / `high`, assigned by the same three-tier rule across
@@ -499,6 +499,12 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 - **Detectors overlap.** A single piece of text can trigger multiple detectors on overlapping spans —
   e.g. the tail of a CNIC (`...-1234567-1`) also matches the bare-7-digits NTN pattern. This is expected,
   not deduplicated: each detector answers "does this look like *my* type of data," independently.
+- **An individual's NTN is their CNIC, not a separate number.** FBR uses the 13-digit CNIC itself as the
+  NTN for individual taxpayers (only companies/AOPs get a distinct 7-digit NTN) - confirmed via research
+  during the 2026-08-07 detector format review. The `NTN` detector's 7-digit pattern deliberately isn't
+  extended to also match 13-digit runs for this case: the `CNIC` detector already matches that same digit
+  run and classifies it at `restricted` (higher than `NTN`'s `confidential`), so nothing goes undetected
+  or under-classified - it's just labeled `CNIC` rather than `NTN` in an individual-tax context.
 - **Confidence-independent classification compounds with detector overlap.** Because tier assignment
   ignores confidence, a spurious *Low*-confidence NTN-shaped substring inside an unrelated number (like a
   phone number) is enough to pull a document's overall classification up to at least `confidential`. This

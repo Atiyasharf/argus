@@ -5,7 +5,11 @@ from .base import Confidence, Match, has_nearby_keyword
 
 NAME = "IBAN_PK"
 
-PATTERN = re.compile(r"\bPK\d{2}[A-Z]{4}\d{16}\b")
+# Compact (PK36SCBL0000001123456702) or the standard print format, grouped in
+# 4s (PK36 SCBL 0000 0011 2345 6702) - the ISO print convention real bank
+# statements/documents actually use. mod97_checksum_valid already stripped
+# spaces defensively before this pattern ever let a spaced IBAN through it.
+PATTERN = re.compile(r"\bPK\d{2}\s?[A-Z]{4}(?:\s?\d{4}){4}\b")
 
 CONTEXT_KEYWORDS = [
     "iban",
