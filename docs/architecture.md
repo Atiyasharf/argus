@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `15fe3f5`.
+commit `1ead163`.
 
 ## Overview
 
@@ -220,6 +220,7 @@ Every endpoint below except `GET /health`, `GET /jobs`, and `GET /jobs/{id}` als
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |
 | `GET /jobs` | `?limit=50` (capped at 200) | Every submitted job, newest first, each merged with its live Celery status; see [Job tracking](#job-tracking-apijobspy) |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
+| `POST /jobs/{job_id}/retry` | — | Re-enqueues a failed job's original request; `s3`/`s3_prefix` only — see [Job retry](#job-retry) |
 | `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
 | `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
 | `DELETE /scans/{scan_id}` | — | Deletes one record on demand; `{"deleted": true, "id": ...}`; same 400/404 validation as `GET` |
@@ -343,6 +344,34 @@ table, written once at submission time by each of the four async endpoints (righ
   showing many jobs at once has no reason to pull every match's metadata over the wire just to render a
   status pill.
 
+## Job retry
+
+`POST /jobs/{job_id}/retry` re-enqueues a failed job using its original stored request, so a caller doesn't
+have to reconstruct the submission by hand. "Failed" covers both ways a job can fail (see
+[Known behaviors](#known-behaviors)): an actual Celery `FAILURE`, or a task that ran to completion but
+caught an expected error internally (`status: success` with an `"error"` key in `result`) - both return 400
+"nothing to retry" if the job hasn't reached either state yet.
+
+- **Only `s3` and `s3_prefix` jobs are retryable - `file` and `db` return a 400 explaining why, not a
+  silent failure.** Retrying means replaying the *original request*, and `jobs.record_job`'s stored
+  `source` is deliberately incomplete for the other two scan types: a file job's source is `{"filename"}`
+  only (the uploaded bytes themselves are never persisted, by design - Argus never stores a second copy of
+  uploaded content), and a DB job's source is `{"table", "columns"}` only (no DSN, since it carries
+  credentials). There is nothing to replay for either. `s3`/`s3_prefix` need no credentials at all (S3 auth
+  is server-side config - see [Connectors](#connectors-engineconnectors)) and their stored source
+  (`bucket`+`key`, or `bucket`+`prefix`+`max_objects`) is the complete original request, so retrying them
+  is safe and complete. `max_objects` is now stored in `s3_prefix`'s `source` (it wasn't before this
+  endpoint existed) specifically so a retry reproduces the original request exactly rather than silently
+  falling back to the 500 default.
+- **A retry is a brand new job, not a resurrected one.** It calls the same `.delay()` the original submit
+  endpoint would have and records a new row via `jobs.record_job` with a new task id - the old job's row
+  and Celery result are untouched. The response is `{"job_id", "retried_from"}` so a caller (or the
+  dashboard) can show the lineage without the table itself needing a schema change to track it.
+- **The dashboard's Jobs page** shows a **Retry** button next to the error text, but only for
+  `s3`/`s3_prefix` rows - mirroring the backend's `_RETRYABLE_SCAN_TYPES` set client-side, since a button
+  that always 400s is worse than no button. Clicking it re-fetches the job list immediately so the new job
+  appears (and resumes polling) without waiting for the next 3s tick.
+
 ## Scan history (`api/history.py`)
 
 Every scan — sync or async, any source type — writes a row to a `scan_history` table in Postgres:
@@ -428,7 +457,9 @@ CVE). Four views:
   in-flight doesn't keep hitting the API. This is the only way to find a background job that's still
   running or that failed before it ever reached `scan_history` (a failed scan inside a "successful" Celery
   task - see [Known behaviors](#known-behaviors) - never calls `record_scan`, so it would otherwise be
-  invisible once its 24h Redis result expires).
+  invisible once its 24h Redis result expires). Failed `s3`/`s3_prefix` jobs get a **Retry** button next to
+  the error text (see [Job retry](#job-retry)) - `file`/`db` jobs don't, since there's nothing stored to
+  replay for them.
 - **History** (`/scans`) — lists `GET /scans`, filterable by scan type.
 - **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
   table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
@@ -454,11 +485,12 @@ The async "run in background" toggle and the S3 Prefix tab were HTTP-level verif
 including a real round trip through a live Celery worker (submit → poll → resolved job, `scan_id`
 matching `job_id`) and a real prefix scan against mixed content (skip-on-error, `key`-tagged matches) -
 but have **not yet** been separately confirmed in a live browser. The History detail page's **Delete scan**
-button was HTTP-level verified the same way and has since been browser-confirmed by the user. The **Jobs**
-page has been HTTP-level verified (submit an async file scan through the same `/api` proxy path the UI
-uses → confirm it appears in `GET /jobs` → confirm it resolves to `success` with the expected
-classification/match count → confirm its `job_id` links to a real `/scans/{id}` record) but has **not
-yet** been confirmed in a live browser.
+button and the **Jobs** page (submit an async file scan through the same `/api` proxy path the UI uses →
+confirm it appears in `GET /jobs` → confirm it resolves to `success` with the expected
+classification/match count → confirm its `job_id` links to a real `/scans/{id}` record) were both
+HTTP-level verified and have since been browser-confirmed by the user. The Jobs page's **Retry** button was
+HTTP-level verified the same way (resolve a failed `s3` job → retry → confirm a new, independently-tracked
+job with the same source) but has **not yet** been clicked in a live browser.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast

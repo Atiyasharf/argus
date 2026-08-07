@@ -118,6 +118,12 @@ export function listJobs(limit = 50): Promise<JobSummary[]> {
   return request<{ jobs: JobSummary[] }>(`/jobs?limit=${limit}`).then((body) => body.jobs)
 }
 
+export function retryJob(jobId: string): Promise<{ job_id: string; retried_from: string }> {
+  return request<{ job_id: string; retried_from: string }>(`/jobs/${encodeURIComponent(jobId)}/retry`, {
+    method: 'POST',
+  })
+}
+
 export function listScans(options: { limit?: number; scanType?: ScanType | 'all' } = {}): Promise<ScanHistorySummary[]> {
   const params = new URLSearchParams()
   params.set('limit', String(options.limit ?? 50))

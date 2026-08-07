@@ -1,7 +1,7 @@
 import json
 import logging
 import uuid
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import asyncpg
 
@@ -88,6 +88,19 @@ def _row_to_dict(row: asyncpg.Record) -> Dict[str, Any]:
     if isinstance(data.get("source"), str):
         data["source"] = json.loads(data["source"])
     return data
+
+
+async def get_job(job_id: str) -> Optional[Dict[str, Any]]:
+    """Looks up a single submission record - used by POST /jobs/{id}/retry to
+    recover the original scan_type/policy/source needed to re-enqueue a failed
+    job, since (like list_jobs) this table has no status of its own."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await _ensure_schema(conn)
+        row = await conn.fetchrow(
+            "SELECT id, scan_type, policy, source, submitted_at FROM jobs WHERE id = $1", uuid.UUID(job_id)
+        )
+        return _row_to_dict(row) if row else None
 
 
 async def list_jobs(limit: int = 50) -> List[Dict[str, Any]]:

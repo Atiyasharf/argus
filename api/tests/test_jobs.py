@@ -57,6 +57,23 @@ def test_record_and_list_job():
 
 
 @requires_db
+def test_get_job_returns_the_stored_submission():
+    job_id = str(uuid.uuid4())
+    asyncio.run(jobs.record_job(job_id, "s3", "banking", source={"bucket": "b", "key": "k"}))
+
+    row = asyncio.run(jobs.get_job(job_id))
+    assert row is not None
+    assert row["scan_type"] == "s3"
+    assert row["policy"] == "banking"
+    assert row["source"] == {"bucket": "b", "key": "k"}
+
+
+@requires_db
+def test_get_job_returns_none_for_unknown_id():
+    assert asyncio.run(jobs.get_job(str(uuid.uuid4()))) is None
+
+
+@requires_db
 def test_list_jobs_orders_newest_first():
     first_id = str(uuid.uuid4())
     second_id = str(uuid.uuid4())

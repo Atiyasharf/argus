@@ -120,6 +120,11 @@ class JobListResponse(BaseModel):
     jobs: List[JobSummaryResponse]
 
 
+class RetryJobResponse(BaseModel):
+    job_id: str
+    retried_from: str
+
+
 class ScanHistorySummary(BaseModel):
     id: str
     scan_type: str
@@ -290,7 +295,12 @@ async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "defa
     # exists for, and /scan/s3 stays simple for the single-object case.
     _validate_policy(policy)
     task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects, policy)
-    await jobs.record_job(task.id, "s3_prefix", policy, source={"bucket": request.bucket, "prefix": request.prefix})
+    await jobs.record_job(
+        task.id,
+        "s3_prefix",
+        policy,
+        source={"bucket": request.bucket, "prefix": request.prefix, "max_objects": request.max_objects},
+    )
     return JobResponse(job_id=task.id)
 
 
@@ -374,6 +384,65 @@ def _job_result_summary(result: AsyncResult) -> Optional[dict]:
     if isinstance(payload, dict):
         return {"classification": payload.get("classification"), "match_count": len(payload.get("matches", []))}
     return None
+
+
+def _job_has_failed(result: AsyncResult) -> bool:
+    """True for both ways a job can fail: an actual Celery-level FAILURE, or a
+    task that ran to completion but caught an expected error internally (bad
+    DSN, missing S3 key, ...) - see _job_result_summary above."""
+    summary = _job_result_summary(result)
+    return summary is not None and "error" in summary
+
+
+# Only scan types whose full input is recoverable from what jobs.record_job
+# actually stored can be retried. File scans never persist the uploaded
+# bytes (only the filename), and DB scans never persist the DSN (it carries
+# credentials) - both deliberate, and both mean there's nothing here to
+# replay. S3/S3-prefix need no credentials (server-side config) and their
+# stored source (bucket/key or bucket/prefix/max_objects) is the complete
+# original request.
+_RETRYABLE_SCAN_TYPES = {"s3", "s3_prefix"}
+
+
+@app.post("/jobs/{job_id}/retry", response_model=RetryJobResponse)
+async def retry_job(job_id: str) -> RetryJobResponse:
+    try:
+        uuid.UUID(job_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid job id: {job_id!r}")
+
+    row = await jobs.get_job(job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"No submitted job found with id {job_id!r}")
+
+    if not _job_has_failed(AsyncResult(job_id, app=celery_app)):
+        raise HTTPException(status_code=400, detail="This job hasn't failed (or hasn't finished yet) - nothing to retry.")
+
+    scan_type = row["scan_type"]
+    policy = row["policy"]
+    source = row["source"]
+    _validate_policy(policy)
+
+    if scan_type not in _RETRYABLE_SCAN_TYPES:
+        culprit = "the uploaded file content" if scan_type == "file" else "the database DSN"
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Retry isn't supported for {scan_type!r} jobs - {culprit} is never persisted, by "
+                f"design. Resubmit with the original input via POST /scan/{scan_type}/async instead."
+            ),
+        )
+
+    if scan_type == "s3":
+        task = scan_s3_task.delay(source["bucket"], source["key"], policy)
+        new_source = {"bucket": source["bucket"], "key": source["key"]}
+    else:
+        max_objects = source.get("max_objects", 500)
+        task = scan_s3_prefix_task.delay(source["bucket"], source["prefix"], max_objects, policy)
+        new_source = {"bucket": source["bucket"], "prefix": source["prefix"], "max_objects": max_objects}
+
+    await jobs.record_job(task.id, scan_type, policy, source=new_source)
+    return RetryJobResponse(job_id=task.id, retried_from=job_id)
 
 
 @app.get("/jobs", response_model=JobListResponse)

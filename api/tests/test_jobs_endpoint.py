@@ -1,5 +1,7 @@
 import asyncio
 import os
+import time
+import uuid
 
 import asyncpg
 import pytest
@@ -8,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from api.config import REDIS_URL
 from api.main import app
+from api.tasks import celery_app
 
 client = TestClient(app)
 
@@ -33,11 +36,35 @@ def _redis_available() -> bool:
         return False
 
 
+def _worker_available() -> bool:
+    try:
+        pong = celery_app.control.inspect(timeout=2).ping()
+    except Exception:
+        return False
+    return bool(pong)
+
+
 requires_db = pytest.mark.skipif(
     not _db_available(),
     reason=f"Postgres not reachable at {TEST_DSN}; start deploy/docker-compose.dev.yml",
 )
 requires_redis = pytest.mark.skipif(not _redis_available(), reason=f"Redis not reachable at {REDIS_URL}")
+requires_worker = pytest.mark.skipif(
+    not _worker_available(),
+    reason="No Celery worker responding; start deploy/docker-compose.dev.yml (includes the worker service)",
+)
+
+
+def _poll_job(job_id: str, timeout: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/jobs/{job_id}")
+        assert response.status_code == 200
+        body = response.json()
+        if body["status"] in ("success", "failure"):
+            return body
+        time.sleep(0.3)
+    raise TimeoutError(f"Job {job_id} did not finish within {timeout}s")
 
 
 @requires_db
@@ -75,3 +102,89 @@ def test_async_db_submission_never_records_dsn_in_job_source():
     row = next(r for r in listing.json()["jobs"] if r["job_id"] == job_id)
     assert "dsn" not in row["source"]
     assert "secret" not in str(row["source"])
+
+
+def test_retry_rejects_malformed_job_id():
+    response = client.post("/jobs/not-a-uuid/retry")
+    assert response.status_code == 400
+
+
+@requires_db
+def test_retry_404s_for_unknown_job_id():
+    response = client.post(f"/jobs/{uuid.uuid4()}/retry")
+    assert response.status_code == 404
+
+
+@requires_db
+@requires_worker
+def test_retry_failed_s3_job_creates_a_new_job():
+    response = client.post("/scan/s3/async", json={"bucket": "argus-test", "key": "does-not-exist.txt"})
+    job_id = response.json()["job_id"]
+    body = _poll_job(job_id)
+    assert body["status"] == "success"
+    assert "error" in body["result"]  # the task ran fine but the scan itself failed
+
+    retry = client.post(f"/jobs/{job_id}/retry")
+    assert retry.status_code == 200
+    retry_body = retry.json()
+    assert retry_body["retried_from"] == job_id
+    new_job_id = retry_body["job_id"]
+    assert new_job_id != job_id
+
+    # The new job is a real, independently-tracked submission with the same source.
+    listing = client.get("/jobs?limit=50")
+    row = next(r for r in listing.json()["jobs"] if r["job_id"] == new_job_id)
+    assert row["scan_type"] == "s3"
+    assert row["source"] == {"bucket": "argus-test", "key": "does-not-exist.txt"}
+    new_body = _poll_job(new_job_id)
+    assert "error" in new_body["result"]
+
+
+@requires_db
+@requires_worker
+def test_retry_failed_file_job_is_rejected():
+    response = client.post(
+        "/scan/file/async",
+        files={"file": ("report.pdf", b"%PDF-1.4", "application/pdf")},
+    )
+    job_id = response.json()["job_id"]
+    body = _poll_job(job_id)
+    assert "error" in body["result"]  # unsupported file type
+
+    retry = client.post(f"/jobs/{job_id}/retry")
+    assert retry.status_code == 400
+    assert "never persisted" in retry.json()["detail"]
+
+
+@requires_db
+@requires_worker
+def test_retry_failed_db_job_is_rejected():
+    response = client.post(
+        "/scan/db/async",
+        json={"dsn": "postgresql://nope:nope@localhost:1/nope", "table": "customers"},
+    )
+    job_id = response.json()["job_id"]
+    body = _poll_job(job_id)
+    assert "error" in body["result"]  # bad DSN
+
+    retry = client.post(f"/jobs/{job_id}/retry")
+    assert retry.status_code == 400
+    assert "never persisted" in retry.json()["detail"]
+
+
+@requires_db
+@requires_worker
+def test_retry_rejects_a_job_that_has_not_failed():
+    # A file scan that succeeds cleanly - not retryable anyway, but the "hasn't
+    # failed" check runs before the scan-type check, so this exercises that path.
+    response = client.post(
+        "/scan/file/async",
+        files={"file": ("notes.txt", b"Nothing sensitive here.", "text/plain")},
+    )
+    job_id = response.json()["job_id"]
+    body = _poll_job(job_id)
+    assert "error" not in body["result"]
+
+    retry = client.post(f"/jobs/{job_id}/retry")
+    assert retry.status_code == 400
+    assert "nothing to retry" in retry.json()["detail"]

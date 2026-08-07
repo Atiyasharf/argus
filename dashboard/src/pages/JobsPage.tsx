@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError, listJobs } from '../api'
+import { ApiError, listJobs, retryJob } from '../api'
 import type { JobSummary } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 
 const POLL_INTERVAL_MS = 3000
 const ACTIVE_STATUSES = new Set(['pending', 'started'])
+// Mirrors api/main.py's _RETRYABLE_SCAN_TYPES: file/db scans never persist
+// what they'd need to replay (uploaded bytes, DSN), so retry isn't offered
+// for them client-side either - showing a button that always 400s is worse
+// than not showing one.
+const RETRYABLE_SCAN_TYPES = new Set(['s3', 's3_prefix'])
 
 const STATUS_STYLE: Record<string, string> = {
   pending: 'bg-[var(--surface-sunken)] text-[var(--ink-muted)]',
@@ -33,32 +38,47 @@ function summarizeSource(job: JobSummary): string {
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [retryingId, setRetryingId] = useState<string | null>(null)
   const timerRef = useRef<number | undefined>(undefined)
+  const cancelledRef = useRef(false)
 
-  useEffect(() => {
-    let cancelled = false
-
-    async function load() {
-      try {
-        const rows = await listJobs(100)
-        if (cancelled) return
-        setJobs(rows)
-        setError(null)
-        const stillActive = rows.some((row) => ACTIVE_STATUSES.has(row.status))
-        if (stillActive) {
-          timerRef.current = window.setTimeout(load, POLL_INTERVAL_MS)
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load jobs.')
+  const load = useCallback(async () => {
+    window.clearTimeout(timerRef.current)
+    try {
+      const rows = await listJobs(100)
+      if (cancelledRef.current) return
+      setJobs(rows)
+      setError(null)
+      const stillActive = rows.some((row) => ACTIVE_STATUSES.has(row.status))
+      if (stillActive) {
+        timerRef.current = window.setTimeout(load, POLL_INTERVAL_MS)
       }
-    }
-
-    load()
-    return () => {
-      cancelled = true
-      window.clearTimeout(timerRef.current)
+    } catch (err) {
+      if (!cancelledRef.current) setError(err instanceof ApiError ? err.message : 'Could not load jobs.')
     }
   }, [])
+
+  useEffect(() => {
+    cancelledRef.current = false
+    load()
+    return () => {
+      cancelledRef.current = true
+      window.clearTimeout(timerRef.current)
+    }
+  }, [load])
+
+  async function handleRetry(jobId: string) {
+    setRetryingId(jobId)
+    setError(null)
+    try {
+      await retryJob(jobId)
+      await load() // pick up the new job immediately, and resume polling for it
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not retry this job.')
+    } finally {
+      setRetryingId(null)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -105,7 +125,19 @@ export default function JobsPage() {
                   </td>
                   <td className="px-3 py-2">
                     {job.result?.error && (
-                      <span className="text-xs text-[var(--tier-restricted)]">{job.result.error}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-[var(--tier-restricted)]">{job.result.error}</span>
+                        {RETRYABLE_SCAN_TYPES.has(job.scan_type) && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetry(job.job_id)}
+                            disabled={retryingId === job.job_id}
+                            className="shrink-0 rounded-md border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {retryingId === job.job_id ? 'Retrying…' : 'Retry'}
+                          </button>
+                        )}
+                      </div>
                     )}
                     {job.result?.classification && (
                       <Link to={`/scans/${job.job_id}`} className="flex items-center gap-2 hover:underline">
