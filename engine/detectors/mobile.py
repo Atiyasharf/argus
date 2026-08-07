@@ -5,11 +5,12 @@ from .base import Confidence, Match, has_nearby_keyword
 
 NAME = "MOBILE_PK"
 
-# 03XX-XXXXXXX or +923XX-XXXXXXX (hyphen optional in both forms).
+# 03XX-XXXXXXX / 03XX XXXXXXX / 03XXXXXXXXX, or the same with a +92 prefix
+# (with an optional space after +92 too: "+92 3XX XXXXXXX").
 # Uses a lookbehind instead of a leading \b: "+" is a non-word character, so
 # \b never matches between a preceding space and "+" (non-word -> non-word
 # has no boundary), which would silently drop every +92-prefixed number.
-PATTERN = re.compile(r"(?<!\w)(?:\+92|0)3(\d{2})-?\d{7}\b")
+PATTERN = re.compile(r"(?<!\w)(?:\+92\s?|0)3(\d{2})[-\s]?\d{7}\b")
 
 CONTEXT_KEYWORDS = ["mobile", "phone", "cell", "contact", "call", "whatsapp", "رابطہ"]
 

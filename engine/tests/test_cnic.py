@@ -38,5 +38,30 @@ def test_wrong_group_lengths_do_not_match():
     assert matches == []
 
 
+def test_bare_13_digits_no_context_is_low_even_if_structurally_valid():
+    # Same digits as the valid dashed CNIC above, just with no separators -
+    # a bare 13-digit run is far less distinctively CNIC-shaped, so it's
+    # capped at Low without context regardless of structural validity.
+    text = "Invoice reference 4210112345671 was archived."
+    matches = cnic.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "4210112345671"
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["structurally_valid"] is True
+    assert matches[0].metadata["has_separators"] is False
+
+
+def test_bare_13_digits_with_context_is_high():
+    text = "My CNIC is 4210112345671."
+    matches = cnic.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_wrong_length_undashed_run_does_not_match():
+    text = "Not a CNIC: 421011234567 or 42101123456712"
+    assert cnic.detect(text) == []
+
+
 def test_no_match_in_unrelated_text():
     assert cnic.detect("Nothing sensitive here.") == []

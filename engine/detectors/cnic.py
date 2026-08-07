@@ -5,7 +5,8 @@ from .base import Confidence, Match, has_nearby_keyword
 
 NAME = "CNIC"
 
-PATTERN = re.compile(r"\b\d{5}-\d{7}-\d\b")
+# XXXXX-XXXXXXX-X (dashed) or a plain 13-digit run with no separators.
+PATTERN = re.compile(r"\b(?:\d{5}-\d{7}-\d|\d{13})\b")
 
 CONTEXT_KEYWORDS = [
     "cnic",
@@ -36,14 +37,20 @@ def detect(text: str) -> List[Match]:
     matches = []
     for m in PATTERN.finditer(text):
         raw = m.group()
+        has_separators = "-" in raw
         digits = raw.replace("-", "")
         valid = _structurally_valid(digits)
 
         if has_nearby_keyword(text, m.start(), m.end(), CONTEXT_KEYWORDS):
             confidence = Confidence.HIGH
-        elif valid:
+        elif valid and has_separators:
             confidence = Confidence.MEDIUM
         else:
+            # A bare 13-digit run with no XXXXX-XXXXXXX-X grouping is far less
+            # distinctively CNIC-shaped than the dashed form - invoice numbers,
+            # tracking codes, etc. can easily be 13 digits too - so unlike the
+            # dashed form, it needs context to be trusted above Low even when
+            # structurally plausible. Same reasoning as NTN's bare digits.
             confidence = Confidence.LOW
 
         matches.append(
@@ -53,7 +60,7 @@ def detect(text: str) -> List[Match]:
                 start=m.start(),
                 end=m.end(),
                 confidence=confidence,
-                metadata={"structurally_valid": valid},
+                metadata={"structurally_valid": valid, "has_separators": has_separators},
             )
         )
     return matches

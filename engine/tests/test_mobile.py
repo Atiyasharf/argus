@@ -38,5 +38,29 @@ def test_non_mobile_prefix_does_not_match():
     assert mobile.detect(text) == []
 
 
+def test_space_separated_local_format():
+    text = "Logged number 0300 1234567 in the ticket."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "0300 1234567"
+    assert matches[0].confidence == Confidence.MEDIUM
+    assert matches[0].metadata["valid_operator_prefix"] is True
+
+
+def test_space_separated_international_format():
+    text = "Reachable at +92 321 1234567 for verification."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "+92 321 1234567"
+    assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_space_after_country_code_only():
+    text = "Call +92 3211234567 anytime."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH  # "Call" is a context keyword
+
+
 def test_no_match_in_unrelated_text():
     assert mobile.detect("Nothing sensitive here.") == []
