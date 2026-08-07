@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `c61c539`.
+commit `24f8047`.
 
 ## Overview
 
@@ -75,8 +75,8 @@ until a later phase.
 
 Each detector is a standalone module exposing `detect(text: str) -> list[Match]`. A `Match`
 (`engine/detectors/base.py`) carries `detector`, `text`, `start`, `end`, `confidence`, and a free-form
-`metadata` dict. Detectors run independently and are never deduplicated against each other — if two
-detectors both match overlapping spans of the same text, both matches are returned (see
+`metadata` dict. Detectors run independently and don't know about each other - but `detect_all` (below)
+does drop a match when a different, more confident detector's match fully contains it (see
 [Known behaviors](#known-behaviors) below).
 
 | Detector | Format | Validation | High confidence requires |
@@ -111,9 +111,10 @@ alone never matches, because there'd be no way to distinguish it from any other 
 same honesty tradeoff as `NTN`'s heuristic check digit, just with less to hold onto since there's no
 publicly documented scheme to approximate at all.
 
-`engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector and
-merges the results, sorted by start offset. Both `api/main.py` (sync endpoints) and `api/tasks.py`
-(Celery tasks) call this for every scan.
+`engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector, drops
+any match a different, strictly-more-confident detector's match fully contains (see
+[Known behaviors](#known-behaviors)), and merges what's left, sorted by start offset. Both `api/main.py`
+(sync endpoints) and `api/tasks.py` (Celery tasks) call this for every scan.
 
 ## Connectors (`engine/connectors/`)
 
@@ -325,7 +326,9 @@ view with nothing to enumerate from. `api/jobs.py` closes that gap with a small 
 table, written once at submission time by each of the four async endpoints (right after `.delay()`).
 
 - **This table stores *that* a job was submitted, never its status.** Only `id` / `scan_type` / `policy`
-  / `source` / `submitted_at` are written, and status is deliberately not one of them. `GET /jobs` reads
+  / `source` / `submitted_at` / `retried_from` are written, and status is deliberately not one of them
+  (`retried_from` - see [Job retry](#job-retry) - is lineage, not status; it's set once at insert and never
+  updated). `GET /jobs` reads
   the submitted rows from Postgres and merges each one with a live `AsyncResult` lookup against Celery, the
   same way `GET /jobs/{id}` already does for a single job - so there's exactly one source of truth for
   status (Celery/Redis), and this table can't ever drift out of sync with it the way a duplicated,
@@ -365,9 +368,23 @@ caught an expected error internally (`status: success` with an `"error"` key in 
   falling back to the 500 default.
 - **A retry is a brand new job, not a resurrected one.** It calls the same `.delay()` the original submit
   endpoint would have and records a new row via `jobs.record_job` with a new task id - the old job's row
-  and Celery result are untouched. The response is `{"job_id", "retried_from"}` so a caller (or the
-  dashboard) can show the lineage without the table itself needing a schema change to track it.
-- **The dashboard's Jobs page** shows a **Retry** button next to the error text, but only for
+  and Celery result are untouched. The response is `{"job_id", "retried_from"}`, and `retried_from` is also
+  *persisted* on the new job's row (a nullable `retried_from UUID` column added to `jobs` - see
+  [Job tracking](#job-tracking-apijobspy)), not just returned once and forgotten, so `GET /jobs` can show
+  lineage for every past retry, not only the one a caller happened to be looking at when it ran. No FK
+  constraint on that column deliberately: retention can delete the row a retry points back to, and that
+  should leave an unresolvable reference, not a broken one - there's nothing in Postgres to enforce or
+  cascade.
+- **`_ensure_schema` adds the column to already-existing deployments, not just fresh ones.**
+  `CREATE TABLE IF NOT EXISTS` only applies its full definition to a table that doesn't exist yet - a `jobs`
+  table created before this column existed needed `ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retried_from
+  UUID` run against it too, which `_ensure_schema` now does unconditionally alongside the `CREATE TABLE`.
+  This is the project's first schema change to an already-shipped table - verified against the actual
+  running Postgres container's `jobs` table (pre-dating this change), not just a fresh one, plus a test that
+  drops the column and confirms `record_job` puts it back.
+- **The dashboard's Jobs page** shows each row's lineage - "↻ retry of `<short id>`" for a job that came
+  from a retry, "→ retried as `<short id>`" for a job that *has been* retried (computed client-side from the
+  already-loaded list, not a second endpoint) - and a **Retry** button next to the error text, but only for
   `s3`/`s3_prefix` rows - mirroring the backend's `_RETRYABLE_SCAN_TYPES` set client-side, since a button
   that always 400s is worse than no button. Clicking it re-fetches the job list immediately so the new job
   appears (and resumes polling) without waiting for the next 3s tick.
@@ -488,9 +505,11 @@ but have **not yet** been separately confirmed in a live browser. The History de
 button and the **Jobs** page (submit an async file scan through the same `/api` proxy path the UI uses →
 confirm it appears in `GET /jobs` → confirm it resolves to `success` with the expected
 classification/match count → confirm its `job_id` links to a real `/scans/{id}` record) were both
-HTTP-level verified and have since been browser-confirmed by the user. The Jobs page's **Retry** button was
-HTTP-level verified the same way (resolve a failed `s3` job → retry → confirm a new, independently-tracked
-job with the same source) but has **not yet** been clicked in a live browser.
+HTTP-level verified and have since been browser-confirmed by the user, as has the Jobs page's **Retry**
+button (resolve a failed `s3` job → retry → confirm a new, independently-tracked job with the same source).
+The retry **lineage display** ("↻ retry of …" / "→ retried as …") was HTTP-level verified against a real
+two-hop retry chain through the live containers (job → retry → retry-of-the-retry, confirming each hop's
+`retried_from` resolves correctly) but has **not yet** been confirmed in a live browser.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast
@@ -528,21 +547,29 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
 
 ## Known behaviors
 
-- **Detectors overlap.** A single piece of text can trigger multiple detectors on overlapping spans —
-  e.g. the tail of a CNIC (`...-1234567-1`) also matches the bare-7-digits NTN pattern. This is expected,
-  not deduplicated: each detector answers "does this look like *my* type of data," independently.
+- **Detectors overlap, but a fully-contained weaker match is suppressed.** A single piece of text can
+  trigger multiple detectors on overlapping spans - e.g. the tail of a dashed CNIC (`...-1234567-1`) or the
+  last 7 digits of a `MOBILE_PK` number (`0300-`**`1234567`**) also matches the bare-7-digits `NTN`
+  pattern. Each detector still answers "does this look like *my* type of data" independently, but
+  `detect_all` (`engine/detectors/__init__.py`) now drops a match when a *different* detector's match fully
+  contains its span **and** is strictly more confident about it - so a High-confidence `CNIC`/`MOBILE_PK`
+  match suppresses the Low-confidence `NTN` guess buried inside it, rather than both showing up as if
+  they were two independent findings about two different pieces of data. This was a real, reported
+  confusion (2026-08-08: a plain phone number scan showed a spurious `NTN` match and got over-classified to
+  `confidential` as a result) fixed by this suppression rule - see the fix and the tradeoff it changes
+  below. Suppression is narrow on purpose: same-detector matches never suppress each other, non-containing
+  matches never suppress each other, and *equal*-confidence matches never suppress each other either (ties
+  aren't evidence one detector is more right than the other) - only "a different detector explained these
+  *exact* digits with strictly more confidence than I could muster on my own" triggers it. A genuinely
+  standalone coincidental number (nothing else in the text explains those digits) still gets its
+  Low-confidence flag; that "fail toward over-classifying for truly ambiguous data" tradeoff is unchanged,
+  only the double-counting-the-same-digits case was fixed.
 - **An individual's NTN is their CNIC, not a separate number.** FBR uses the 13-digit CNIC itself as the
   NTN for individual taxpayers (only companies/AOPs get a distinct 7-digit NTN) - confirmed via research
   during the 2026-08-07 detector format review. The `NTN` detector's 7-digit pattern deliberately isn't
   extended to also match 13-digit runs for this case: the `CNIC` detector already matches that same digit
   run and classifies it at `restricted` (higher than `NTN`'s `confidential`), so nothing goes undetected
   or under-classified - it's just labeled `CNIC` rather than `NTN` in an individual-tax context.
-- **Confidence-independent classification compounds with detector overlap.** Because tier assignment
-  ignores confidence, a spurious *Low*-confidence NTN-shaped substring inside an unrelated number (like a
-  phone number) is enough to pull a document's overall classification up to at least `confidential`. This
-  is a deliberate tradeoff (fail toward over-classifying, not under-classifying) rather than a bug — but
-  it means `confidential`/`restricted` results should be read as "worth a human look," not "definitely
-  contains that exact data type."
 - **A "successful" async job can still contain an error.** `GET /jobs/{id}` returning `status: success`
   means the *task ran to completion*, not that the *scan itself* found nothing wrong. Check for an
   `"error"` key inside `result` before treating a success status as "scan came back clean."
