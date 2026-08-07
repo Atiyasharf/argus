@@ -366,3 +366,16 @@ async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
     if row is None:
         raise HTTPException(status_code=404, detail=f"No scan found with id {scan_id!r}")
     return ScanHistoryDetail(**row)
+
+
+@app.delete("/scans/{scan_id}")
+async def delete_scan_history(scan_id: str) -> dict:
+    try:
+        uuid.UUID(scan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid scan id: {scan_id!r}")
+
+    deleted = await history.delete_scan(scan_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"No scan found with id {scan_id!r}")
+    return {"deleted": True, "id": scan_id}

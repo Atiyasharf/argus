@@ -132,3 +132,16 @@ async def get_scan(scan_id: str) -> Optional[Dict[str, Any]]:
         return _row_to_dict(row) if row else None
     finally:
         await conn.close()
+
+
+async def delete_scan(scan_id: str) -> bool:
+    """Manual deletion on demand, unlike record_scan this is NOT fire-and-forget -
+    a caller who explicitly asked to delete a record needs to know whether it
+    actually happened, so failures propagate normally rather than being logged
+    and swallowed. Returns whether a row was actually deleted."""
+    conn = await _connect()
+    try:
+        row = await conn.fetchrow("DELETE FROM scan_history WHERE id = $1 RETURNING id", uuid.UUID(scan_id))
+        return row is not None
+    finally:
+        await conn.close()

@@ -84,3 +84,19 @@ def test_record_scan_never_raises_on_connection_failure(monkeypatch):
     asyncio.run(
         history.record_scan(str(uuid.uuid4()), "text", "sync", "default", "public", [], source={})
     )
+
+
+@requires_db
+def test_delete_scan_removes_the_row_and_returns_true():
+    scan_id = str(uuid.uuid4())
+    asyncio.run(history.record_scan(scan_id, "text", "sync", "default", "public", [], source={}))
+    assert asyncio.run(history.get_scan(scan_id)) is not None
+
+    deleted = asyncio.run(history.delete_scan(scan_id))
+    assert deleted is True
+    assert asyncio.run(history.get_scan(scan_id)) is None
+
+
+@requires_db
+def test_delete_scan_returns_false_for_unknown_id():
+    assert asyncio.run(history.delete_scan(str(uuid.uuid4()))) is False

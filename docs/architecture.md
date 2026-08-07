@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `55f3950`.
+commit `e1d8cca`.
 
 ## Overview
 
@@ -210,6 +210,7 @@ query parameter (see [Policy engine](#policy-engine-enginepolicy)).
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 | `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
 | `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
+| `DELETE /scans/{scan_id}` | — | Deletes one record on demand; `{"deleted": true, "id": ...}`; same 400/404 validation as `GET` |
 
 Every scan response (`ScanResponse`, `FileScanResponse`, `DbScanResponse`, `S3ScanResponse`, and the
 `result` payload of `JobStatusResponse`) includes a top-level `scan_id`, `classification`, and a
@@ -288,6 +289,15 @@ their result dict.
   nobody's using), and the existing `created_at` index keeps the `DELETE` cheap even when it matches
   nothing. A cleanup failure is logged and swallowed, same as the write itself - it must never block
   recording the scan that triggered it.
+- **Manual deletion is not fire-and-forget, unlike everything else in this module.**
+  `history.delete_scan()` (behind `DELETE /scans/{id}`) is the one function here that lets its exceptions
+  propagate. Every other function in `api/history.py` swallows and logs, because it's a side effect of
+  some other primary action (recording a scan, expiring old rows) that must not fail just because
+  Postgres hiccupped. A delete request *is* the primary action - if it fails, the caller explicitly asked
+  for something to happen and needs to know it didn't, not be told everything's fine when it isn't. Hard
+  delete via `DELETE ... RETURNING id`, not a soft-delete/archival flag - there's no such concept
+  anywhere else in this table, so a "manual delete" that behaved differently from the automatic retention
+  deletes above it would be a real inconsistency, not just a missing feature.
 - **Recording never breaks the scan.** `record_scan` catches its own exceptions and logs (via the stdlib
   `logging` module) rather than raising - a Postgres hiccup should not turn a successful scan into a
   failed API response. This is also why `record_scan` is fire-and-forget: nothing downstream depends on
@@ -411,9 +421,6 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   pack's YAML and in `policies/README.md`.
 - **Connection pooling for scan history writes.** `api/history.py` opens a fresh Postgres connection per
   call; fine for this pass's volume, but worth revisiting with `asyncpg.create_pool` if it doesn't scale.
-- **A manual per-record delete.** Retention now expires rows automatically after
-  `SCAN_HISTORY_RETENTION_DAYS`, but there's no `DELETE /scans/{id}` for removing a specific record on
-  demand before it would naturally expire.
 - **A jobs list/history view.** Once a background job resolves it's already visible via `GET /scans`
   (same `scan_id`/`job_id`), but there's no dedicated "in-flight and recent jobs" view - the New Scan page
   only tracks whichever single job it just submitted, and navigating away loses that.

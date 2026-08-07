@@ -63,3 +63,27 @@ def test_get_scan_history_rejects_malformed_id():
 def test_get_scan_history_404s_for_unknown_id():
     response = client.get(f"/scans/{uuid.uuid4()}")
     assert response.status_code == 404
+
+
+@requires_db
+def test_delete_scan_history_removes_it():
+    scan_response = client.post("/scan", json={"text": "Nothing sensitive here."})
+    scan_id = scan_response.json()["scan_id"]
+    assert client.get(f"/scans/{scan_id}").status_code == 200
+
+    delete_response = client.delete(f"/scans/{scan_id}")
+    assert delete_response.status_code == 200
+    assert delete_response.json() == {"deleted": True, "id": scan_id}
+
+    assert client.get(f"/scans/{scan_id}").status_code == 404
+
+
+def test_delete_scan_history_rejects_malformed_id():
+    response = client.delete("/scans/not-a-uuid")
+    assert response.status_code == 400
+
+
+@requires_db
+def test_delete_scan_history_404s_for_unknown_id():
+    response = client.delete(f"/scans/{uuid.uuid4()}")
+    assert response.status_code == 404
