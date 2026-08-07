@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `c6b9eec`.
+commit `8367a8f`.
 
 ## Overview
 
@@ -42,9 +42,10 @@ engine/
   tests/            one test file per detector/connector/policy module
 api/
   main.py           FastAPI app: /health, /scan, /scan/{file,db,s3}[/async], /scan/s3/prefix/async,
-                    /jobs/{id}, /scans, /scans/{id}
+                    /jobs, /jobs/{id}, /scans, /scans/{id}
   tasks.py          Celery app + one task per connector (scan_file/db/s3_task, plus scan_s3_prefix_task)
   history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
+  jobs.py           Postgres-backed jobs table: records what was submitted, not its status (see below)
   config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS)
   tests/
 policies/
@@ -55,7 +56,7 @@ dashboard/
   src/
     api.ts            fetch wrapper - all calls go through /api (proxied by nginx or Vite dev proxy)
     types.ts           mirrors the API's response shapes; HistoryMatch deliberately has no `text` field
-    pages/             NewScanPage, HistoryListPage, HistoryDetailPage
+    pages/             NewScanPage, JobsPage, HistoryListPage, HistoryDetailPage
     components/        NavBar, SensitivityBadge, ConfidenceBadge, MatchesTable
   Dockerfile           multi-stage: node build -> nginx serving the static build
   nginx.conf           proxies /api/ to the api service, SPA fallback for client-side routes
@@ -193,20 +194,21 @@ response is self-describing even if the caller didn't specify one explicitly.
 
 ## API (`api/main.py`)
 
-Every endpoint below except `GET /health` and `GET /jobs/{id}` also accepts an optional `?policy=<name>`
-query parameter (see [Policy engine](#policy-engine-enginepolicy)).
+Every endpoint below except `GET /health`, `GET /jobs`, and `GET /jobs/{id}` also accepts an optional
+`?policy=<name>` query parameter (see [Policy engine](#policy-engine-enginepolicy)).
 
 | Endpoint | Input | Behavior |
 |---|---|---|
 | `GET /health` | — | Liveness check |
 | `POST /scan` | `{"text": str}` | Runs `detect_all` directly on the given text. Sync only — see [Sync vs async](#sync-vs-async) |
 | `POST /scan/file` | multipart file upload | `file_connector.extract_text` → `detect_all`; 400 on unsupported type |
-| `POST /scan/file/async` | multipart file upload | Same, but enqueues `scan_file_task` and returns `{"job_id"}`; rejects files over 10MB before enqueueing |
+| `POST /scan/file/async` | multipart file upload | Same, but enqueues `scan_file_task`, records the submission (see [Job tracking](#job-tracking-apijobspy)), and returns `{"job_id"}`; rejects files over 10MB before enqueueing |
 | `POST /scan/db` | `{"dsn", "table", "columns"?, "limit"?}` | Validates identifiers → connects via asyncpg → `db_connector.scan_table` → 400 on connection/scan failure |
-| `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` |
+| `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` and records the submission |
 | `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
-| `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task` and returns `{"job_id"}` |
-| `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task`; no sync equivalent exists |
+| `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task`, records the submission, and returns `{"job_id"}` |
+| `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |
+| `GET /jobs` | `?limit=50` (capped at 200) | Every submitted job, newest first, each merged with its live Celery status; see [Job tracking](#job-tracking-apijobspy) |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 | `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
 | `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
@@ -261,6 +263,32 @@ caller-supplied text, effectively instant, and a queue would only add latency.
 `DATABASE_URL`, `SCAN_HISTORY_RETENTION_DAYS`) shared between `api/main.py`, `api/tasks.py`, and
 `api/history.py`, so they don't drift.
 
+## Job tracking (`api/jobs.py`)
+
+Celery/Redis has no built-in way to list "every job ID that was ever submitted" - `AsyncResult` can only
+answer "what's the status of *this* ID", which is fine for polling a single job but useless for a jobs-list
+view with nothing to enumerate from. `api/jobs.py` closes that gap with a small Postgres-backed `jobs`
+table, written once at submission time by each of the four async endpoints (right after `.delay()`).
+
+- **This table stores *that* a job was submitted, never its status.** Only `id` / `scan_type` / `policy`
+  / `source` / `submitted_at` are written, and status is deliberately not one of them. `GET /jobs` reads
+  the submitted rows from Postgres and merges each one with a live `AsyncResult` lookup against Celery, the
+  same way `GET /jobs/{id}` already does for a single job - so there's exactly one source of truth for
+  status (Celery/Redis), and this table can't ever drift out of sync with it the way a duplicated,
+  separately-updated status column could.
+- **Source metadata follows the same no-secrets convention as `scan_history`.** The DB job's `source` is
+  `{"table", "columns"}` - no DSN, mirroring `history.record_scan`'s existing DSN-free convention for the
+  same scan type.
+- **Same self-creating-schema, one-connection-per-call, fire-and-forget, and piggybacked-retention
+  patterns as `api/history.py`** (see below) - reusing `SCAN_HISTORY_RETENTION_DAYS` rather than adding a
+  second retention knob for what's still an audit-adjacent table, not because job submissions and scan
+  results have identical retention *requirements*, just that nothing so far has demanded they diverge.
+- **`GET /jobs`'s `result` field is a trimmed summary, not the full match list.** `{"classification",
+  "match_count"}` on success or `{"error"}` on failure - `GET /jobs/{id}` still returns the full matches
+  array for the single-job polling case (`NewScanPage` needs it to render results inline), but a list
+  showing many jobs at once has no reason to pull every match's metadata over the wire just to render a
+  status pill.
+
 ## Scan history (`api/history.py`)
 
 Every scan — sync or async, any source type — writes a row to a `scan_history` table in Postgres:
@@ -313,7 +341,7 @@ their result dict.
 A React 19 + TypeScript + Tailwind v4 admin UI, built with Vite and routed client-side with
 `react-router` (v8 - note the package is `react-router`, not `react-router-dom`; the two merged as of
 v7→v8, and using `react-router-dom` at the time this was built pulled in a range of packages with a known
-CVE). Three views:
+CVE). Four views:
 
 - **New scan** (`/`) — a five-way tab (Text / File / Database / S3 / S3 Prefix), pick a policy pack,
   submit.
@@ -338,6 +366,15 @@ CVE). Three views:
   - The **S3** tabs only need `bucket`/`key` (or `bucket`/`prefix`) - no credentials ever pass through the
     browser at all, since S3 auth is server-side config (see [Connectors](#connectors-engineconnectors)
     above).
+- **Jobs** (`/jobs`) — every background job ever submitted (`GET /jobs`), newest first: submitted time,
+  type, source, policy, a status pill (pending / started / success / failure), and, once resolved, either
+  the classification + match count (linking through to that job's `/scans/:id`, since `scan_id == job_id`)
+  or the caught error. Polls the whole list every 3s, but only while at least one listed job is still
+  pending/started - stops automatically once everything's terminal, so an idle Jobs tab with nothing
+  in-flight doesn't keep hitting the API. This is the only way to find a background job that's still
+  running or that failed before it ever reached `scan_history` (a failed scan inside a "successful" Celery
+  task - see [Known behaviors](#known-behaviors) - never calls `record_scan`, so it would otherwise be
+  invisible once its 24h Redis result expires).
 - **History** (`/scans`) — lists `GET /scans`, filterable by scan type.
 - **History detail** (`/scans/:id`) — `GET /scans/{id}`: classification, source metadata, and the matches
   table. Since history matches never carry the matched value (see [Scan history](#scan-history-apihistorypy)
@@ -363,8 +400,11 @@ The async "run in background" toggle and the S3 Prefix tab were HTTP-level verif
 including a real round trip through a live Celery worker (submit → poll → resolved job, `scan_id`
 matching `job_id`) and a real prefix scan against mixed content (skip-on-error, `key`-tagged matches) -
 but have **not yet** been separately confirmed in a live browser. The History detail page's **Delete scan**
-button has likewise been HTTP-level verified (submit → confirm in history → `DELETE` through the same
-`/api` proxy path the button uses → confirm 404 afterward) but not yet clicked in a live browser.
+button was HTTP-level verified the same way and has since been browser-confirmed by the user. The **Jobs**
+page has been HTTP-level verified (submit an async file scan through the same `/api` proxy path the UI
+uses → confirm it appears in `GET /jobs` → confirm it resolves to `success` with the expected
+classification/match count → confirm its `job_id` links to a real `/scans/{id}` record) but has **not
+yet** been confirmed in a live browser.
 
 The dashboard container serves a production build, not a hot-reload dev server - `npm run dev` locally
 (against `docker compose up api worker postgres redis`, or an API running any other way) is the fast

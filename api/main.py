@@ -8,7 +8,7 @@ from celery.result import AsyncResult
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from api import history
+from api import history, jobs
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
@@ -104,6 +104,20 @@ class JobStatusResponse(BaseModel):
     job_id: str
     status: str
     result: Optional[dict] = None
+
+
+class JobSummaryResponse(BaseModel):
+    job_id: str
+    scan_type: str
+    policy: str
+    source: dict
+    submitted_at: str
+    status: str
+    result: Optional[dict] = None
+
+
+class JobListResponse(BaseModel):
+    jobs: List[JobSummaryResponse]
 
 
 class ScanHistorySummary(BaseModel):
@@ -214,6 +228,7 @@ async def scan_file_async(file: UploadFile = File(...), policy: str = "default")
     _validate_policy(policy)
     content_b64 = base64.b64encode(content).decode("ascii")
     task = scan_file_task.delay(file.filename or "", content_b64, policy)
+    await jobs.record_job(task.id, "file", policy, source={"filename": file.filename or ""})
     return JobResponse(job_id=task.id)
 
 
@@ -261,6 +276,9 @@ def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
 def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
     _validate_policy(policy)
     task = scan_s3_task.delay(request.bucket, request.key, policy)
+    # scan_s3_async is a sync `def`, run in FastAPI's threadpool - no event loop
+    # of its own, so asyncio.run is safe here (same reasoning as scan_s3 above).
+    asyncio.run(jobs.record_job(task.id, "s3", policy, source={"bucket": request.bucket, "key": request.key}))
     return JobResponse(job_id=task.id)
 
 
@@ -270,6 +288,11 @@ def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") 
     # exists for, and /scan/s3 stays simple for the single-object case.
     _validate_policy(policy)
     task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects, policy)
+    asyncio.run(
+        jobs.record_job(
+            task.id, "s3_prefix", policy, source={"bucket": request.bucket, "prefix": request.prefix}
+        )
+    )
     return JobResponse(job_id=task.id)
 
 
@@ -333,7 +356,47 @@ async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobR
     _validate_policy(policy)
 
     task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit, policy)
+    # No DSN in source, same convention as history.record_scan's DB source metadata.
+    await jobs.record_job(task.id, "db", policy, source={"table": request.table, "columns": request.columns})
     return JobResponse(job_id=task.id)
+
+
+def _job_result_summary(result: AsyncResult) -> Optional[dict]:
+    """A trimmed version of what GET /jobs/{id} returns - classification and a
+    match count instead of the full matches array, since a list view showing many
+    jobs at once shouldn't pull every match's metadata over the wire just to render
+    a status pill."""
+    if not result.ready():
+        return None
+    if not result.successful():
+        return {"error": str(result.result)}
+    payload = result.result
+    if isinstance(payload, dict) and "error" in payload:
+        return {"error": payload["error"]}
+    if isinstance(payload, dict):
+        return {"classification": payload.get("classification"), "match_count": len(payload.get("matches", []))}
+    return None
+
+
+@app.get("/jobs", response_model=JobListResponse)
+async def list_jobs(limit: int = 50) -> JobListResponse:
+    limit = max(1, min(limit, 200))
+    rows = await jobs.list_jobs(limit=limit)
+    summaries = []
+    for row in rows:
+        result = AsyncResult(row["id"], app=celery_app)
+        summaries.append(
+            JobSummaryResponse(
+                job_id=row["id"],
+                scan_type=row["scan_type"],
+                policy=row["policy"],
+                source=row["source"],
+                submitted_at=row["submitted_at"],
+                status=result.status.lower(),
+                result=_job_result_summary(result),
+            )
+        )
+    return JobListResponse(jobs=summaries)
 
 
 @app.get("/jobs/{job_id}", response_model=JobStatusResponse)

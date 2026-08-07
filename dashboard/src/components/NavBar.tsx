@@ -18,6 +18,9 @@ export default function NavBar() {
           <NavLink to="/" end className={linkClass}>
             New scan
           </NavLink>
+          <NavLink to="/jobs" className={linkClass}>
+            Jobs
+          </NavLink>
           <NavLink to="/scans" className={linkClass}>
             History
           </NavLink>

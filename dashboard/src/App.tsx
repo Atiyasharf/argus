@@ -1,6 +1,7 @@
 import { Route, Routes } from 'react-router'
 import NavBar from './components/NavBar'
 import NewScanPage from './pages/NewScanPage'
+import JobsPage from './pages/JobsPage'
 import HistoryListPage from './pages/HistoryListPage'
 import HistoryDetailPage from './pages/HistoryDetailPage'
 
@@ -11,6 +12,7 @@ export default function App() {
       <main className="mx-auto max-w-5xl px-6 py-8">
         <Routes>
           <Route path="/" element={<NewScanPage />} />
+          <Route path="/jobs" element={<JobsPage />} />
           <Route path="/scans" element={<HistoryListPage />} />
           <Route path="/scans/:id" element={<HistoryDetailPage />} />
         </Routes>

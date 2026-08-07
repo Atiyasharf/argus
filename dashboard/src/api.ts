@@ -1,4 +1,4 @@
-import type { JobStatusResult, ScanHistoryDetail, ScanHistorySummary, ScanResult, ScanType } from './types'
+import type { JobStatusResult, JobSummary, ScanHistoryDetail, ScanHistorySummary, ScanResult, ScanType } from './types'
 
 const BASE = '/api'
 
@@ -112,6 +112,10 @@ export function submitS3PrefixScan(
 
 export function getJob(jobId: string): Promise<JobStatusResult> {
   return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function listJobs(limit = 50): Promise<JobSummary[]> {
+  return request<{ jobs: JobSummary[] }>(`/jobs?limit=${limit}`).then((body) => body.jobs)
 }
 
 export function listScans(options: { limit?: number; scanType?: ScanType | 'all' } = {}): Promise<ScanHistorySummary[]> {

@@ -78,3 +78,16 @@ export interface ScanHistorySummary {
 export interface ScanHistoryDetail extends ScanHistorySummary {
   matches: HistoryMatch[]
 }
+
+/** A trimmed job status, as listed alongside every other submitted job - carries
+ * classification/match_count on success, or an error string, but never the full
+ * matches array (see GET /jobs in api/main.py). */
+export interface JobSummary {
+  job_id: string
+  scan_type: ScanType
+  policy: string
+  source: Record<string, unknown>
+  submitted_at: string
+  status: string
+  result: { classification?: Sensitivity; match_count?: number; error?: string } | null
+}
