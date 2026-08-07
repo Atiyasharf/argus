@@ -12,10 +12,13 @@ def test_scan_defaults_to_default_policy():
     assert body["policy"] == "default"
     mobile_matches = [m for m in body["matches"] if m["type"] == "MOBILE_PK"]
     assert mobile_matches[0]["sensitivity"] == "internal"
-    # The digits also incidentally match the NTN pattern (Low confidence, no
-    # NTN/FBR context) -> confidential under the default pack, which outranks
-    # mobile's internal tier since tier assignment ignores confidence.
-    assert body["classification"] == "confidential"
+    # The digits also incidentally match the NTN pattern, but detect_all
+    # suppresses it here: MOBILE_PK's High-confidence match fully contains
+    # NTN's Low-confidence one, so a coincidental substring match doesn't
+    # spuriously pull the phone number's classification up.
+    ntn_matches = [m for m in body["matches"] if m["type"] == "NTN"]
+    assert ntn_matches == []
+    assert body["classification"] == "internal"
 
 
 def test_scan_with_telecom_policy_elevates_mobile_number():

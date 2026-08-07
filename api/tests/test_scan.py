@@ -15,14 +15,17 @@ def test_scan_detects_cnic_with_context():
     response = client.post("/scan", json={"text": "My CNIC is 42101-1234567-1."})
     assert response.status_code == 200
     matches = response.json()["matches"]
-    # The trailing "1234567-1" also matches the NTN detector's pattern
-    # independently of the CNIC match; detectors are allowed to overlap.
     cnic_matches = [m for m in matches if m["type"] == "CNIC"]
     assert len(cnic_matches) == 1
     assert cnic_matches[0]["text"] == "42101-1234567-1"
     assert cnic_matches[0]["confidence"] == "high"
     assert cnic_matches[0]["sensitivity"] == "restricted"
     assert response.json()["classification"] == "restricted"
+    # The trailing "1234567-1" also matches the NTN detector's pattern, but
+    # detect_all suppresses it: CNIC's High-confidence match fully contains
+    # NTN's Low-confidence one, so this doesn't show up as a second, spurious
+    # finding about the same digits.
+    assert "NTN" not in {m["type"] for m in matches}
 
 
 def test_scan_detects_multiple_types():

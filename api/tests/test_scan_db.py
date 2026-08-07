@@ -87,10 +87,12 @@ def test_scan_db_auto_discovers_text_columns():
         mobile_matches = [m for m in body["matches"] if m["type"] == "MOBILE_PK"]
         assert len(mobile_matches) == 1
         assert mobile_matches[0]["sensitivity"] == "internal"
-        # The digits also incidentally match the NTN pattern (Low confidence,
-        # no NTN/FBR context) -> confidential, which outranks mobile's
-        # internal tier since tier assignment ignores confidence by design.
-        assert body["classification"] == "confidential"
+        # The digits also incidentally match the NTN pattern, but detect_all
+        # suppresses it: MOBILE_PK's High-confidence match fully contains
+        # NTN's Low-confidence one.
+        ntn_matches = [m for m in body["matches"] if m["type"] == "NTN"]
+        assert ntn_matches == []
+        assert body["classification"] == "internal"
     finally:
         asyncio.run(_run_sql("DROP TABLE IF EXISTS argus_test_leads"))
 
