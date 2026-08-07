@@ -16,9 +16,16 @@ CREATE TABLE IF NOT EXISTS jobs (
     scan_type TEXT NOT NULL,
     policy TEXT NOT NULL,
     source JSONB NOT NULL DEFAULT '{}'::jsonb,
-    submitted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    retried_from UUID
 )
 """
+# Covers deployments whose `jobs` table already existed before `retried_from`
+# was added - CREATE TABLE IF NOT EXISTS only applies the full schema above to
+# a *new* table, it doesn't add columns to one that's already there. No FK
+# constraint on purpose: retention can delete the row a retry points back to,
+# and that's fine - the reference just goes unresolvable, not invalid.
+_ALTER_ADD_RETRIED_FROM_SQL = "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retried_from UUID"
 _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_jobs_submitted_at ON jobs (submitted_at DESC)"
 
 # Same reasoning as history._schema_ready: schema is per-database, so this only
@@ -32,6 +39,7 @@ async def _ensure_schema(conn: asyncpg.pool.PoolConnectionProxy) -> None:
     if _schema_ready:
         return
     await conn.execute(_CREATE_TABLE_SQL)
+    await conn.execute(_ALTER_ADD_RETRIED_FROM_SQL)
     await conn.execute(_CREATE_INDEX_SQL)
     _schema_ready = True
 
@@ -47,10 +55,16 @@ async def _delete_expired(conn: asyncpg.pool.PoolConnectionProxy) -> None:
     )
 
 
-async def record_job(job_id: str, scan_type: str, policy: str, source: Dict[str, Any]) -> None:
+async def record_job(
+    job_id: str, scan_type: str, policy: str, source: Dict[str, Any], retried_from: Optional[str] = None
+) -> None:
     """Fire-and-forget, same reasoning as history.record_scan: a submission isn't
     the caller's request - the Celery task is already enqueued by the time this
-    runs - so a tracking-write failure must not surface as a job-submission failure."""
+    runs - so a tracking-write failure must not surface as a job-submission failure.
+
+    `retried_from` is set only when this submission came from POST /jobs/{id}/retry -
+    it links a retry back to the job it replayed, so the jobs list can show lineage
+    instead of a retry just looking like an unrelated new job."""
     try:
         pool = await get_pool()
     except Exception:
@@ -68,14 +82,15 @@ async def record_job(job_id: str, scan_type: str, policy: str, source: Dict[str,
 
             await conn.execute(
                 """
-                INSERT INTO jobs (id, scan_type, policy, source)
-                VALUES ($1, $2, $3, $4::jsonb)
+                INSERT INTO jobs (id, scan_type, policy, source, retried_from)
+                VALUES ($1, $2, $3, $4::jsonb, $5)
                 ON CONFLICT (id) DO NOTHING
                 """,
                 uuid.UUID(job_id),
                 scan_type,
                 policy,
                 json.dumps(source),
+                uuid.UUID(retried_from) if retried_from else None,
             )
     except Exception:
         logger.exception("Could not write job submission record")
@@ -85,6 +100,8 @@ def _row_to_dict(row: asyncpg.Record) -> Dict[str, Any]:
     data = dict(row)
     data["id"] = str(data["id"])
     data["submitted_at"] = data["submitted_at"].isoformat()
+    if data.get("retried_from") is not None:
+        data["retried_from"] = str(data["retried_from"])
     if isinstance(data.get("source"), str):
         data["source"] = json.loads(data["source"])
     return data
@@ -98,22 +115,25 @@ async def get_job(job_id: str) -> Optional[Dict[str, Any]]:
     async with pool.acquire() as conn:
         await _ensure_schema(conn)
         row = await conn.fetchrow(
-            "SELECT id, scan_type, policy, source, submitted_at FROM jobs WHERE id = $1", uuid.UUID(job_id)
+            "SELECT id, scan_type, policy, source, submitted_at, retried_from FROM jobs WHERE id = $1",
+            uuid.UUID(job_id),
         )
         return _row_to_dict(row) if row else None
 
 
 async def list_jobs(limit: int = 50) -> List[Dict[str, Any]]:
     """Returns submitted jobs newest first. This table only records *that* a job
-    was submitted (id/type/policy/source) - live status is deliberately not stored
-    here and must be read from Celery's own result backend (see GET /jobs and
-    GET /jobs/{id} in api/main.py), so there's exactly one source of truth for
-    whether a job is pending/started/succeeded/failed."""
+    was submitted (id/type/policy/source/retried_from) - live status is
+    deliberately not stored here and must be read from Celery's own result
+    backend (see GET /jobs and GET /jobs/{id} in api/main.py), so there's
+    exactly one source of truth for whether a job is pending/started/succeeded/
+    failed."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         await _ensure_schema(conn)
         rows = await conn.fetch(
-            "SELECT id, scan_type, policy, source, submitted_at FROM jobs ORDER BY submitted_at DESC LIMIT $1",
+            "SELECT id, scan_type, policy, source, submitted_at, retried_from "
+            "FROM jobs ORDER BY submitted_at DESC LIMIT $1",
             limit,
         )
         return [_row_to_dict(row) for row in rows]

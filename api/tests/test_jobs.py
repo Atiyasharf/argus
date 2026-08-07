@@ -74,6 +74,47 @@ def test_get_job_returns_none_for_unknown_id():
 
 
 @requires_db
+def test_record_job_stores_and_returns_retried_from():
+    original_id = str(uuid.uuid4())
+    retry_id = str(uuid.uuid4())
+    asyncio.run(jobs.record_job(original_id, "s3", "default", source={"bucket": "b", "key": "k"}))
+    asyncio.run(
+        jobs.record_job(retry_id, "s3", "default", source={"bucket": "b", "key": "k"}, retried_from=original_id)
+    )
+
+    original_row = asyncio.run(jobs.get_job(original_id))
+    retry_row = asyncio.run(jobs.get_job(retry_id))
+    assert original_row["retried_from"] is None
+    assert retry_row["retried_from"] == original_id
+
+
+@requires_db
+def test_ensure_schema_adds_retried_from_to_a_pre_existing_table():
+    """Simulates a deployment whose jobs table predates the retried_from column -
+    ALTER TABLE ... ADD COLUMN IF NOT EXISTS must backfill it on an already-live
+    table, not just a freshly created one."""
+    import api.jobs as jobs_module
+
+    async def _drop_and_reset() -> None:
+        pool = await jobs.get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(jobs._CREATE_TABLE_SQL)
+            await conn.execute("ALTER TABLE jobs DROP COLUMN IF EXISTS retried_from")
+
+    asyncio.run(_drop_and_reset())
+    original_ready = jobs_module._schema_ready
+    jobs_module._schema_ready = False
+    try:
+        job_id = str(uuid.uuid4())
+        asyncio.run(jobs.record_job(job_id, "s3", "default", source={"bucket": "b", "key": "k"}))
+        row = asyncio.run(jobs.get_job(job_id))
+        assert row is not None
+        assert row["retried_from"] is None
+    finally:
+        jobs_module._schema_ready = original_ready
+
+
+@requires_db
 def test_list_jobs_orders_newest_first():
     first_id = str(uuid.uuid4())
     second_id = str(uuid.uuid4())
@@ -102,8 +143,7 @@ def test_record_job_deletes_rows_past_the_retention_window(monkeypatch):
     # Any record_job call triggers the piggybacked cleanup as a side effect.
     asyncio.run(jobs.record_job(str(uuid.uuid4()), "file", "default", source={}))
 
-    ids = {row["id"] for row in asyncio.run(jobs.list_jobs(limit=200))}
-    assert expired_id not in ids
+    assert asyncio.run(jobs.get_job(expired_id)) is None
 
 
 @requires_db
@@ -114,5 +154,8 @@ def test_record_job_preserves_rows_within_the_retention_window(monkeypatch):
     asyncio.run(_seed_job_with_age(recent_id, 89))
     asyncio.run(jobs.record_job(str(uuid.uuid4()), "file", "default", source={}))
 
-    ids = {row["id"] for row in asyncio.run(jobs.list_jobs(limit=200))}
-    assert recent_id in ids
+    # A direct lookup, not list_jobs(limit=200) + membership - on a long-lived
+    # dev database the table can accumulate more than 200 rows across many test
+    # runs, which would silently drop this row out of a capped list regardless
+    # of whether retention correctly preserved it.
+    assert asyncio.run(jobs.get_job(recent_id)) is not None

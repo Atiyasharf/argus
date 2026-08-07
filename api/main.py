@@ -114,6 +114,7 @@ class JobSummaryResponse(BaseModel):
     submitted_at: str
     status: str
     result: Optional[dict] = None
+    retried_from: Optional[str] = None
 
 
 class JobListResponse(BaseModel):
@@ -441,7 +442,7 @@ async def retry_job(job_id: str) -> RetryJobResponse:
         task = scan_s3_prefix_task.delay(source["bucket"], source["prefix"], max_objects, policy)
         new_source = {"bucket": source["bucket"], "prefix": source["prefix"], "max_objects": max_objects}
 
-    await jobs.record_job(task.id, scan_type, policy, source=new_source)
+    await jobs.record_job(task.id, scan_type, policy, source=new_source, retried_from=job_id)
     return RetryJobResponse(job_id=task.id, retried_from=job_id)
 
 
@@ -461,6 +462,7 @@ async def list_jobs(limit: int = 50) -> JobListResponse:
                 submitted_at=row["submitted_at"],
                 status=result.status.lower(),
                 result=_job_result_summary(result),
+                retried_from=row.get("retried_from"),
             )
         )
     return JobListResponse(jobs=summaries)

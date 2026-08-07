@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError, listJobs, retryJob } from '../api'
 import type { JobSummary } from '../types'
@@ -35,6 +35,13 @@ function summarizeSource(job: JobSummary): string {
   return '—'
 }
 
+// Full job ids are UUIDs - too long to show inline for lineage. The first 8
+// chars are enough to tell rows apart at a glance; the full id is still in
+// the title attribute for anyone who needs to copy it.
+function shortId(id: string): string {
+  return id.slice(0, 8)
+}
+
 export default function JobsPage() {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -66,6 +73,21 @@ export default function JobsPage() {
       window.clearTimeout(timerRef.current)
     }
   }, [load])
+
+  // Reverse of each job's own `retried_from`: which job(s), if any, retried
+  // *this* one. Built client-side from the already-loaded list rather than a
+  // dedicated endpoint - a job is normally retried at most a couple of times,
+  // and the full list is already in hand for the table itself.
+  const retriedAs = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const job of jobs ?? []) {
+      if (!job.retried_from) continue
+      const siblings = map.get(job.retried_from) ?? []
+      siblings.push(job.job_id)
+      map.set(job.retried_from, siblings)
+    }
+    return map
+  }, [jobs])
 
   async function handleRetry(jobId: string) {
     setRetryingId(jobId)
@@ -116,7 +138,19 @@ export default function JobsPage() {
             <tbody>
               {jobs.map((job) => (
                 <tr key={job.job_id} className="border-t border-[var(--border)] hover:bg-[var(--surface-sunken)]">
-                  <td className="px-3 py-2 whitespace-nowrap">{new Date(job.submitted_at).toLocaleString()}</td>
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    {new Date(job.submitted_at).toLocaleString()}
+                    {job.retried_from && (
+                      <div className="mt-0.5 text-xs text-[var(--ink-faint)]" title={job.retried_from}>
+                        ↻ retry of {shortId(job.retried_from)}
+                      </div>
+                    )}
+                    {(retriedAs.get(job.job_id) ?? []).map((childId) => (
+                      <div key={childId} className="mt-0.5 text-xs text-[var(--ink-faint)]" title={childId}>
+                        → retried as {shortId(childId)}
+                      </div>
+                    ))}
+                  </td>
                   <td className="px-3 py-2 font-mono text-xs">{job.scan_type}</td>
                   <td className="px-3 py-2 text-[var(--ink-muted)]">{summarizeSource(job)}</td>
                   <td className="px-3 py-2 font-mono text-xs">{job.policy}</td>

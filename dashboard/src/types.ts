@@ -90,4 +90,6 @@ export interface JobSummary {
   submitted_at: string
   status: string
   result: { classification?: Sensitivity; match_count?: number; error?: string } | null
+  /** Set only when this job came from POST /jobs/{id}/retry - the job it replayed. */
+  retried_from?: string | null
 }

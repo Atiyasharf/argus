@@ -131,11 +131,15 @@ def test_retry_failed_s3_job_creates_a_new_job():
     new_job_id = retry_body["job_id"]
     assert new_job_id != job_id
 
-    # The new job is a real, independently-tracked submission with the same source.
+    # The new job is a real, independently-tracked submission with the same source,
+    # and GET /jobs shows the lineage back to the job it retried.
     listing = client.get("/jobs?limit=50")
     row = next(r for r in listing.json()["jobs"] if r["job_id"] == new_job_id)
     assert row["scan_type"] == "s3"
     assert row["source"] == {"bucket": "argus-test", "key": "does-not-exist.txt"}
+    assert row["retried_from"] == job_id
+    original_row = next(r for r in listing.json()["jobs"] if r["job_id"] == job_id)
+    assert original_row["retried_from"] is None
     new_body = _poll_job(new_job_id)
     assert "error" in new_body["result"]
 
