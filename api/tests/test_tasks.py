@@ -56,8 +56,10 @@ def test_scan_file_task_detects_cnic():
 
 
 def test_scan_file_task_returns_error_for_unsupported_type():
-    content_b64 = base64.b64encode(b"%PDF-1.4").decode("ascii")
-    result = scan_file_task.apply(args=("report.pdf", content_b64)).get()
+    # .doc (legacy pre-2007 Word) is deliberately not supported - see the
+    # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
+    content_b64 = base64.b64encode(b"legacy word doc bytes").decode("ascii")
+    result = scan_file_task.apply(args=("report.doc", content_b64)).get()
     assert "error" in result
     assert "Unsupported file type" in result["error"]
 

@@ -226,7 +226,7 @@ export default function NewScanPage() {
         {mode === 'file' && (
           <input
             type="file"
-            accept=".txt,.csv"
+            accept=".txt,.csv,.xlsx,.docx,.pdf,.png"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
             className="text-sm text-[var(--ink-muted)] file:mr-3 file:rounded-md file:border-0 file:bg-[var(--accent-soft)] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-[var(--accent-ink)]"
           />

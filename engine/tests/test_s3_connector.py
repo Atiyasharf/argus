@@ -59,14 +59,16 @@ def test_missing_object_raises_value_error():
 
 
 def test_unsupported_extension_raises():
+    # .doc (legacy pre-2007 Word) is deliberately not supported - see the
+    # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
     client, stubber = _stubbed_client()
-    body = b"%PDF-1.4"
-    stubber.add_response("head_object", {"ContentLength": len(body)}, {"Bucket": "docs", "Key": "report.pdf"})
-    stubber.add_response("get_object", _body_response(body), {"Bucket": "docs", "Key": "report.pdf"})
+    body = b"legacy word doc bytes"
+    stubber.add_response("head_object", {"ContentLength": len(body)}, {"Bucket": "docs", "Key": "report.doc"})
+    stubber.add_response("get_object", _body_response(body), {"Bucket": "docs", "Key": "report.doc"})
 
     with stubber:
         with pytest.raises(ValueError, match="Unsupported file type"):
-            s3_connector.fetch_object_text("docs", "report.pdf", client=client)
+            s3_connector.fetch_object_text("docs", "report.doc", client=client)
 
 
 def test_list_object_keys_paginates_across_pages():
@@ -123,22 +125,22 @@ def test_scan_prefix_skips_unsupported_objects_and_scans_rest():
     client, stubber = _stubbed_client()
     stubber.add_response(
         "list_objects_v2",
-        {"Contents": [{"Key": "notes.txt"}, {"Key": "report.pdf"}], "IsTruncated": False},
+        {"Contents": [{"Key": "notes.txt"}, {"Key": "report.doc"}], "IsTruncated": False},
         {"Bucket": "docs", "Prefix": "", "MaxKeys": 500},
     )
     txt_body = b"My CNIC is 42101-1234567-1."
     stubber.add_response("head_object", {"ContentLength": len(txt_body)}, {"Bucket": "docs", "Key": "notes.txt"})
     stubber.add_response("get_object", _body_response(txt_body), {"Bucket": "docs", "Key": "notes.txt"})
-    pdf_body = b"%PDF-1.4"
-    stubber.add_response("head_object", {"ContentLength": len(pdf_body)}, {"Bucket": "docs", "Key": "report.pdf"})
-    stubber.add_response("get_object", _body_response(pdf_body), {"Bucket": "docs", "Key": "report.pdf"})
+    doc_body = b"legacy word doc bytes"
+    stubber.add_response("head_object", {"ContentLength": len(doc_body)}, {"Bucket": "docs", "Key": "report.doc"})
+    stubber.add_response("get_object", _body_response(doc_body), {"Bucket": "docs", "Key": "report.doc"})
 
     with stubber:
         result = s3_connector.scan_prefix("docs", "", client=client)
 
     assert result["scanned_keys"] == ["notes.txt"]
     assert len(result["skipped"]) == 1
-    assert result["skipped"][0]["key"] == "report.pdf"
+    assert result["skipped"][0]["key"] == "report.doc"
     assert "Unsupported file type" in result["skipped"][0]["reason"]
     assert result["truncated"] is False
 

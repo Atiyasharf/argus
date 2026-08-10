@@ -147,9 +147,13 @@ def test_retry_failed_s3_job_creates_a_new_job():
 @requires_db
 @requires_worker
 def test_retry_failed_file_job_is_rejected():
+    # .doc (legacy pre-2007 Word) is deliberately not supported - see the
+    # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
+    # The specific failure reason doesn't matter to this test - only that
+    # scan_type == "file" is never retryable, regardless of why it failed.
     response = client.post(
         "/scan/file/async",
-        files={"file": ("report.pdf", b"%PDF-1.4", "application/pdf")},
+        files={"file": ("report.doc", b"legacy word doc bytes", "application/msword")},
     )
     job_id = response.json()["job_id"]
     body = _poll_job(job_id)

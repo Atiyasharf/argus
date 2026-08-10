@@ -105,7 +105,7 @@ def scan_prefix(
 ) -> Dict[str, Any]:
     """Scan every object under a prefix. A per-object failure (unsupported type, too
     large, unreadable) is skipped rather than aborting the whole scan - a single stray
-    .pdf in an otherwise-scannable prefix shouldn't block everything else."""
+    .doc in an otherwise-scannable prefix shouldn't block everything else."""
     client = client or build_client(endpoint_url, region_name)
 
     keys, truncated = list_object_keys(

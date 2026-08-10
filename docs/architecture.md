@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `91008ab`.
+commit `b7d6d03`.
 
 ## Overview
 
@@ -124,9 +124,57 @@ any match a different, strictly-more-confident detector's match fully contains (
 Connectors turn a source into something `detect_all` can run on; they contain no detection logic
 themselves.
 
-- **`file.py`** — `extract_text(filename, content: bytes) -> str`. Supports `.txt` and `.csv` only
-  (plain-text-extractable formats); raises `ValueError` for anything else or for undecodable bytes. PDF/
-  DOCX/image extraction is a later-phase connector.
+- **`file.py`** — `extract_text(filename, content: bytes) -> str`. Supports `.txt`/`.csv` (decoded as
+  plain UTF-8 text), `.xlsx` (added 2026-08-10, via `openpyxl`), `.docx` (via `python-docx`), `.pdf`
+  (via `pypdf`), and `.png` (via `pytesseract` + a real Tesseract OCR install - see below). All raise
+  `ValueError` for anything else, for undecodable `.txt`/`.csv` bytes, or for content that isn't actually
+  a readable file of the claimed type. Every format is flattened to the same one-string blob `.csv`
+  already got - not the structured row/column tracking `db.py`'s `scan_table` does - so `extract_text`'s
+  `str`-in-`str`-out contract (and every caller of it, in `api/main.py` and `api/tasks.py`) needed no
+  changes as each format was added.
+  - **`.xlsx`** reads every cell's *computed* value (`data_only=True` - a formula's result, not its
+    source string) across every sheet, space-joined per row, newline-joined between rows.
+  - **`.docx`** reads every paragraph's text plus every table cell's text (Word documents routinely carry
+    sensitive data in tables, not just prose) - headers/footers and any text embedded in images inside
+    the document are not extracted.
+  - **`.pdf`** is **text-layer extraction only**. A PDF that's actually a scan or photo with no embedded
+    text layer yields little or no text - not a bug, the same fundamental gap `.png`'s OCR exists to
+    cover, and OCR-ing PDF pages (rendering each page to an image first) was judged a materially bigger
+    dependency than reading text a PDF already carries, so it's out of scope for this pass. An
+    empty-owner-password-protected PDF is opened transparently; a genuinely password-protected one raises
+    a clear error rather than a cryptic pypdf exception.
+    - **Narrow-table-column wrapping (fixed 2026-08-10, `_rejoin_wrapped_digit_runs`).** Reported bug: a
+      real PDF with narrow table columns wraps long values (CNIC, NTN, IBAN, Passport, mobile numbers)
+      across multiple visual lines *within a single cell* - the wrap happens at PDF-creation time, so the
+      unwrapped original text was never encoded in the file, and no extraction *mode* can recover it.
+      pypdf faithfully reports each wrapped line as its own text line, breaking every detector's regex
+      except NTN's bare-7-digit pattern - the only one loose enough to still coincidentally match a
+      surviving fragment of some *other* field that broke mid-number (e.g. an IBAN's last 7 digits,
+      isolated on their own line after the rest of the IBAN wrapped away from it). The reported symptom
+      was a whole document of real CNICs/IBANs/Passports reading as nothing but a string of
+      low-confidence NTNs - every real field silently lost, with only an incidental false-positive-shaped
+      match surviving. Fix: after extraction, collapse any whitespace/newline that sits directly between
+      two digits, or between a digit and a dash, on the theory that a genuine sentence or field boundary
+      is rarely digit-or-dash on *both* sides of a break, while a wrapped number always is. **Not a
+      complete fix** - two genuinely separate all-digit fields sitting back-to-back with nothing
+      letter-like between them (e.g. a wrapped CNIC column immediately followed by a wrapped NTN column)
+      can still get incorrectly merged into one unmatched blob, since that boundary is textually
+      indistinguishable from an internal wrap point. Verified against a reconstruction of the actual
+      reported case: Passport/IBAN/mobile-number fields - each adjacent to a letter, not another
+      all-digit field - now recover correctly; the CNIC-immediately-followed-by-NTN case does not, and
+      is covered by a test (`test_pdf_adjacent_alldigit_fields_can_still_merge`) specifically so this
+      remains a known, deliberate limitation rather than a silent one.
+  - **`.png`** is OCR via Tesseract, through the `pytesseract` wrapper - `pytesseract` only wraps the
+    `tesseract` CLI binary, it isn't an OCR engine itself, so the real engine is installed via `apt-get`
+    in `deploy/api.Dockerfile`, not pip. This is the one connector in the whole codebase that isn't
+    lossless: OCR accuracy depends on image resolution/contrast/font, so a PNG scan finding nothing is
+    weaker evidence of "nothing sensitive here" than the same empty result from a text-layer format.
+  - **Deliberately still unsupported**: `.xls` and `.doc` (the legacy pre-2007 binary Excel/Word formats)
+    - both would need an entirely separate library (`xlrd`, and something like `antiword`/`textract` for
+    `.doc` - the latter pulls in GPL-licensed tools in places) with its own license/maintenance status to
+    verify, for formats neither app has defaulted to in two decades. Image formats other than `.png`
+    (e.g. `.jpg`) aren't wired up either - not a licensing concern like the legacy formats, just not asked
+    for yet.
 - **`db.py`** — Postgres via `asyncpg`.
   - `validate_identifier(name)` — the actual SQL-injection guard. asyncpg can parameterize query
     *values* but not table/column *identifiers*, so every identifier is checked against
@@ -139,8 +187,9 @@ themselves.
   - `scan_table` glues the two together and is what callers use.
 - **`s3.py`** — any S3-compatible object store (AWS S3, MinIO, DigitalOcean Spaces, ...) via `boto3`.
   - `fetch_object_text(bucket, key, ...)` — `head_object` first to check size (20MB cap, rejected before
-    downloading), then `get_object` and decode via `file_connector.extract_text` (so `.txt`/`.csv` rules
-    live in one place, not duplicated).
+    downloading), then `get_object` and decode via `file_connector.extract_text` (so every supported
+    extension's rules live in one place, not duplicated - an S3 object ending `.pdf`/`.docx`/`.png`/etc.
+    gets the same extraction an uploaded one would).
   - Credentials are **never** accepted from the API caller — only `bucket`/`key` come from the request.
     boto3's own credential chain (env vars, `~/.aws/credentials`, or an instance role) supplies them
     server-side; `endpoint_url`/`region_name` are also server-side config (`api/config.py`), which is
@@ -561,9 +610,11 @@ compose stack.
 
 `docker-compose.dev.yml` runs five services, all sharing one Postgres and one Redis:
 
-- **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`.
-- **`worker`** — the *same image* as `api` (same `api.Dockerfile`), just runs
-  `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
+- **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`. Installs `tesseract-ocr` via
+  `apt-get` before the Python dependencies - the actual OCR engine the `.png` connector needs at runtime
+  (`pytesseract` is a pip-installed wrapper around this CLI binary, not an OCR engine itself).
+- **`worker`** — the *same image* as `api` (same `api.Dockerfile`, same `tesseract-ocr` install), just
+  runs `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
 - **`dashboard`** — `dashboard/Dockerfile` (multi-stage: `node` build, `nginx` serve), port 3000 (mapped
   to nginx's port 80 inside the container).
 - **`postgres`** (16-alpine, port 5432) — both Argus's own metadata store (the `scan_history` table) and,
@@ -583,8 +634,12 @@ Argus ships Apache-2.0, so no dependency may be GPL or AGPL licensed (LGPL is al
 dynamic linking). `make check-licenses` runs a script that inspects every installed package's
 `importlib.metadata` license/classifier fields and fails the build if `GPL` appears without `LGPL` also
 present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was chosen over `psycopg`
-(LGPL) for the Postgres driver, even though LGPL would have passed the check too. `boto3`, `celery`, and
-`redis` (the Python client) are Apache-2.0/BSD-3/MIT respectively and all clear the same gate.
+(LGPL) for the Postgres driver, even though LGPL would have passed the check too. `boto3`, `celery`,
+`redis` (the Python client), `openpyxl` (`.xlsx`), `python-docx` (`.docx`), `pypdf` (`.pdf`), `Pillow`
+(image handling), and `pytesseract` (the OCR wrapper for `.png`) are Apache-2.0/BSD-3/MIT/MIT/MIT/BSD-3/
+MIT-CMU/Apache-2.0 respectively and all clear the same gate. `.doc`/`.xls` (the legacy Word/Excel binary
+formats) are deliberately unsupported partly *because* of this gate - the realistic library options for
+reading them pull in GPL-licensed tooling in places, which this project can't ship.
 
 ## Known behaviors
 
@@ -615,6 +670,10 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
     else in the text explains those digits) still gets its Low-confidence flag; that "fail toward
     over-classifying for truly ambiguous data" tradeoff is unchanged - only the double-counting-the-same-
     digits case (in its two forms above) was fixed.
+  - **A third surface of the same underlying pattern showed up in `.pdf` scans (2026-08-10)** - not an
+    overlap this time, but the same root cause (`NTN`'s bare-digit pattern being the loosest of the six,
+    so it's the one still willing to match when everything else has failed to match anything at all). See
+    [Connectors](#connectors-engineconnectors)'s `.pdf` narrow-table-column-wrapping entry.
 - **An individual's NTN is their CNIC, not a separate number.** FBR uses the 13-digit CNIC itself as the
   NTN for individual taxpayers (only companies/AOPs get a distinct 7-digit NTN) - confirmed via research
   during the 2026-08-07 detector format review. The `NTN` detector's 7-digit pattern deliberately isn't
@@ -639,6 +698,17 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   tier *values*, especially the cross-industry differences between packs. Those remain engineering
   judgment, honestly labeled as such in each pack's YAML and in `policies/README.md`, and still need
   review by someone with real regulatory/legal expertise before being relied on for compliance decisions.
+- **OCR for scanned/image-only PDFs.** `.pdf` extraction (`engine/connectors/file.py`) only reads a PDF's
+  existing text layer via `pypdf` - a PDF that's actually a scan or photo yields little or no text, since
+  rendering PDF pages to images first (to feed the same OCR pipeline `.png` already uses) was judged a
+  materially bigger dependency than reading text a PDF already carries. Worth revisiting if scanned-PDF
+  uploads turn out to be common in practice.
+- **Legacy `.doc`/`.xls` and image formats other than `.png`.** The pre-2007 binary Word/Excel formats
+  are deliberately unsupported - the realistic library options for reading them either don't exist in
+  pure Python or pull in GPL-licensed tooling this Apache-2.0 project can't ship (see
+  [Licensing](#licensing-scriptscheck_licensespy)). `.jpg`/`.jpeg` and other image formats aren't wired
+  into the OCR connector yet either - not a licensing concern like the legacy document formats, just not
+  asked for yet; extending `_EXTRACTORS` to cover them is a small, contained change once needed.
 - **Multi-user authentication/authorization.** The single-shared-API-key model (see
   [Authentication](#authentication-apiauthpy)) answers "can this client reach the API at all," not "which
   user did this" — there's no concept of separate accounts, roles, or per-user audit trail. Deliberately
