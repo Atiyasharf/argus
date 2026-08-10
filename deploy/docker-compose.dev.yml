@@ -8,6 +8,9 @@ services:
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus
       REDIS_URL: redis://redis:6379/0
+      # API_KEY: change-me   # uncomment + set to gate the API behind a shared
+      #                        key (see api/auth.py); the dashboard's NavBar
+      #                        has a matching field. Unset = auth disabled.
     depends_on:
       postgres:
         condition: service_healthy

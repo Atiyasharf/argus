@@ -13,3 +13,11 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://argus:argus@localhos
 # retention policy, not a caching TTL - it bounds how much classification
 # history accumulates over time, not how fresh a cached value is.
 SCAN_HISTORY_RETENTION_DAYS = int(os.environ.get("SCAN_HISTORY_RETENTION_DAYS", "90"))
+
+# Shared API key gating every endpoint except /health (see api/auth.py). Unset
+# by default - auth is opt-in via this env var, deliberately, so local dev and
+# the existing test suite (which never set up any auth) keep working with no
+# changes. A real deployment should set this so the API isn't wide open to
+# anyone who can reach it - the dashboard reads its own copy from the browser
+# (see dashboard's NavBar) and sends it as the X-API-Key header.
+API_KEY = os.environ.get("API_KEY")

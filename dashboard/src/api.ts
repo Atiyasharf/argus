@@ -2,10 +2,31 @@ import type { JobStatusResult, JobSummary, ScanHistoryDetail, ScanHistorySummary
 
 const BASE = '/api'
 
+// The API only enforces a key when the server has one configured (API_KEY
+// env var) - see api/auth.py. Stored in localStorage rather than baked into
+// the build so an operator can set/rotate it without rebuilding the
+// container; this is a single shared key for the deployment, not a
+// per-user secret, so browser-visible storage is an acceptable tradeoff for
+// the simplicity it buys.
+const API_KEY_STORAGE_KEY = 'argus_api_key'
+
+export function getApiKey(): string {
+  return localStorage.getItem(API_KEY_STORAGE_KEY) ?? ''
+}
+
+export function setApiKey(key: string): void {
+  if (key) localStorage.setItem(API_KEY_STORAGE_KEY, key)
+  else localStorage.removeItem(API_KEY_STORAGE_KEY)
+}
+
 export class ApiError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, init)
+  const headers = new Headers(init?.headers)
+  const apiKey = getApiKey()
+  if (apiKey) headers.set('X-API-Key', apiKey)
+
+  const response = await fetch(`${BASE}${path}`, { ...init, headers })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {

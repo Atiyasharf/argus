@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { NavLink } from 'react-router'
+import { getApiKey, setApiKey } from '../api'
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
   `rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
@@ -8,6 +10,13 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
   }`
 
 export default function NavBar() {
+  const [apiKey, setApiKeyState] = useState(() => getApiKey())
+
+  function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
+    setApiKeyState(e.target.value)
+    setApiKey(e.target.value)
+  }
+
   return (
     <header className="border-b border-[var(--border)] bg-[var(--surface)]">
       <div className="mx-auto flex max-w-5xl items-center gap-6 px-6 py-3">
@@ -25,6 +34,17 @@ export default function NavBar() {
             History
           </NavLink>
         </nav>
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--ink-faint)]">
+          API key
+          <input
+            type="password"
+            value={apiKey}
+            onChange={handleApiKeyChange}
+            autoComplete="off"
+            placeholder="only needed if the server requires one"
+            className="w-56 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+          />
+        </label>
       </div>
     </header>
   )

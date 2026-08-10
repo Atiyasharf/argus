@@ -4,11 +4,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import asyncpg
 from celery.result import AsyncResult
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api import history, jobs
+from api.auth import require_api_key
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
@@ -182,7 +183,7 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-@app.post("/scan", response_model=ScanResponse)
+@app.post("/scan", response_model=ScanResponse, dependencies=[Depends(require_api_key)])
 async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     _validate_policy(policy)
     matches = detect_all(request.text)
@@ -198,7 +199,7 @@ async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     )
 
 
-@app.post("/scan/file", response_model=FileScanResponse)
+@app.post("/scan/file", response_model=FileScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_file(file: UploadFile = File(...), policy: str = "default") -> FileScanResponse:
     _validate_policy(policy)
     content = await file.read()
@@ -223,7 +224,7 @@ async def scan_file(file: UploadFile = File(...), policy: str = "default") -> Fi
     )
 
 
-@app.post("/scan/file/async", response_model=JobResponse)
+@app.post("/scan/file/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_file_async(file: UploadFile = File(...), policy: str = "default") -> JobResponse:
     content = await file.read()
     if len(content) > MAX_ASYNC_FILE_BYTES:
@@ -238,7 +239,7 @@ async def scan_file_async(file: UploadFile = File(...), policy: str = "default")
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/s3", response_model=S3ScanResponse)
+@app.post("/scan/s3", response_model=S3ScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
     # `async def`, with the blocking boto3 call explicitly pushed onto a thread via
     # run_in_threadpool - boto3 itself has no async client, so this is the one part
@@ -282,7 +283,7 @@ async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResp
     )
 
 
-@app.post("/scan/s3/async", response_model=JobResponse)
+@app.post("/scan/s3/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
     _validate_policy(policy)
     task = scan_s3_task.delay(request.bucket, request.key, policy)
@@ -290,7 +291,7 @@ async def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobR
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/s3/prefix/async", response_model=JobResponse)
+@app.post("/scan/s3/prefix/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") -> JobResponse:
     # Async only: scanning a whole prefix is exactly the kind of work the queue
     # exists for, and /scan/s3 stays simple for the single-object case.
@@ -305,7 +306,7 @@ async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "defa
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/db", response_model=DbScanResponse)
+@app.post("/scan/db", response_model=DbScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResponse:
     try:
         db_connector.validate_identifier(request.table)
@@ -354,7 +355,7 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
     )
 
 
-@app.post("/scan/db/async", response_model=JobResponse)
+@app.post("/scan/db/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobResponse:
     try:
         db_connector.validate_identifier(request.table)
@@ -405,7 +406,7 @@ def _job_has_failed(result: AsyncResult) -> bool:
 _RETRYABLE_SCAN_TYPES = {"s3", "s3_prefix"}
 
 
-@app.post("/jobs/{job_id}/retry", response_model=RetryJobResponse)
+@app.post("/jobs/{job_id}/retry", response_model=RetryJobResponse, dependencies=[Depends(require_api_key)])
 async def retry_job(job_id: str) -> RetryJobResponse:
     try:
         uuid.UUID(job_id)
@@ -446,7 +447,7 @@ async def retry_job(job_id: str) -> RetryJobResponse:
     return RetryJobResponse(job_id=task.id, retried_from=job_id)
 
 
-@app.get("/jobs", response_model=JobListResponse)
+@app.get("/jobs", response_model=JobListResponse, dependencies=[Depends(require_api_key)])
 async def list_jobs(limit: int = 50) -> JobListResponse:
     limit = max(1, min(limit, 200))
     rows = await jobs.list_jobs(limit=limit)
@@ -468,7 +469,7 @@ async def list_jobs(limit: int = 50) -> JobListResponse:
     return JobListResponse(jobs=summaries)
 
 
-@app.get("/jobs/{job_id}", response_model=JobStatusResponse)
+@app.get("/jobs/{job_id}", response_model=JobStatusResponse, dependencies=[Depends(require_api_key)])
 def get_job(job_id: str) -> JobStatusResponse:
     result = AsyncResult(job_id, app=celery_app)
     status = result.status.lower()
@@ -480,14 +481,14 @@ def get_job(job_id: str) -> JobStatusResponse:
     return JobStatusResponse(job_id=job_id, status=status, result=payload)
 
 
-@app.get("/scans", response_model=ScanHistoryListResponse)
+@app.get("/scans", response_model=ScanHistoryListResponse, dependencies=[Depends(require_api_key)])
 async def list_scan_history(limit: int = 50, scan_type: Optional[str] = None) -> ScanHistoryListResponse:
     limit = max(1, min(limit, 200))
     rows = await history.list_scans(limit=limit, scan_type=scan_type)
     return ScanHistoryListResponse(scans=[ScanHistorySummary(**row) for row in rows])
 
 
-@app.get("/scans/{scan_id}", response_model=ScanHistoryDetail)
+@app.get("/scans/{scan_id}", response_model=ScanHistoryDetail, dependencies=[Depends(require_api_key)])
 async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
     try:
         uuid.UUID(scan_id)
@@ -500,7 +501,7 @@ async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
     return ScanHistoryDetail(**row)
 
 
-@app.delete("/scans/{scan_id}")
+@app.delete("/scans/{scan_id}", dependencies=[Depends(require_api_key)])
 async def delete_scan_history(scan_id: str) -> dict:
     try:
         uuid.UUID(scan_id)
