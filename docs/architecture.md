@@ -1,7 +1,7 @@
 # Architecture
 
 Status: Phase 2 (Core Engine MVP). Covers `engine/`, `api/`, `policies/`, `dashboard/`, and `deploy/` as of
-commit `fe3d9a1`.
+commit `91008ab`.
 
 ## Overview
 
@@ -47,7 +47,8 @@ api/
   history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
   jobs.py           Postgres-backed jobs table: records what was submitted, not its status (see below)
   db.py             shared asyncpg.Pool, keyed by event loop - see Connection pooling
-  config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS)
+  auth.py           require_api_key dependency - gates every endpoint except /health - see Authentication
+  config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS, API_KEY)
   tests/
 policies/
   default.yaml      baseline pack, used when no `policy` query param is given
@@ -208,7 +209,9 @@ response is self-describing even if the caller didn't specify one explicitly.
 ## API (`api/main.py`)
 
 Every endpoint below except `GET /health`, `GET /jobs`, and `GET /jobs/{id}` also accepts an optional
-`?policy=<name>` query parameter (see [Policy engine](#policy-engine-enginepolicy)).
+`?policy=<name>` query parameter (see [Policy engine](#policy-engine-enginepolicy)). Every endpoint below
+except `GET /health` also requires the `X-API-Key` header when the deployment has one configured — see
+[Authentication](#authentication-apiauthpy).
 
 | Endpoint | Input | Behavior |
 |---|---|---|
@@ -242,6 +245,40 @@ doesn't exist) echoes the driver's message, since schema errors don't carry cred
 genuinely useful for debugging a typo'd table/column name. `POST /scan/s3` errors are never scrubbed this
 way, since boto3 exceptions don't carry the caller's credentials in the first place (those never left the
 server).
+
+## Authentication (`api/auth.py`)
+
+Added 2026-08-10 to close a real gap: until this point, every endpoint was reachable by anyone who could
+reach the API at all — no login, no key, nothing. `require_api_key` (a FastAPI dependency using
+`fastapi.security.APIKeyHeader`) now gates every endpoint except `GET /health`, via a single shared key
+read from the `API_KEY` env var (`api/config.py`) and checked against the request's `X-API-Key` header.
+
+- **Unset `API_KEY` disables auth entirely — deliberately, not an oversight.** Local development and the
+  existing test suite (177 tests at the time this was added) never set up any auth, and breaking all of
+  them to force a key would have been a bigger regression than the gap this closes. A real deployment sets
+  `API_KEY` (see the commented-out line in `docker-compose.dev.yml`) and gets it enforced; leaving it unset
+  is an explicit choice by whoever runs the deployment, not a silent default that ships insecure without
+  the operator knowing they need to act.
+- **A single shared key, not per-user accounts.** Chosen over a full login/JWT system because Argus is
+  self-hosted per organization, not a multi-tenant SaaS product — the threat model this closes is "keep
+  the API from being open to the whole internet/network," not "distinguish which employee did what."
+  Multi-user identity is a real, separate feature that can be layered on later if it's ever needed; this
+  pass deliberately didn't conflate the two.
+- **`hmac.compare_digest`, not `==`, for the key comparison** — avoids a timing side channel that could let
+  an attacker narrow down a guessed key by how long a wrong-prefix comparison takes to fail.
+- **`api/auth.py` reads `config.API_KEY` dynamically inside the dependency function**, not via `from
+  api.config import API_KEY` at module load — the latter would bind the value once at import time and
+  never see a later change, which specifically would have broken `api/tests/test_auth.py`'s
+  `monkeypatch.setattr(config, "API_KEY", ...)` pattern (the same pattern `api/history.py` and
+  `api/jobs.py`'s tests already relied on for their own module-level config values).
+- **The dashboard** stores its copy of the key in the browser's `localStorage` (`NavBar`'s "API key"
+  field), not baked into the built JS bundle at Docker build time — this means an operator can set or
+  rotate the key without rebuilding the `dashboard` container. It's a single shared secret for the whole
+  deployment, not a per-user one, so browser-visible storage is an acceptable tradeoff for the operational
+  simplicity it buys. Every request in `api.ts`'s `request()` wrapper attaches it as `X-API-Key`
+  automatically when one is set; a 401 surfaces through the same `ApiError`/inline-banner path every other
+  error already uses; a missing/wrong key returns FastAPI's own `{"detail": "Missing or invalid API key"}`
+  body, so the message needs no special-casing to reach the user.
 
 ## Async execution (`api/tasks.py`)
 
@@ -492,7 +529,9 @@ CVE). Four views:
 built container, `nginx.conf` proxies `/api/` to `http://api:8000/` (stripping the prefix) and falls back
 to `index.html` for any other path, so client-side routes like `/scans/abc123` don't 404 on a hard
 refresh. For local `npm run dev`, `vite.config.ts`'s dev-server proxy does the same thing against
-`localhost:8000`, so the frontend code never needs to know which mode it's running in.
+`localhost:8000`, so the frontend code never needs to know which mode it's running in. `api.ts`'s
+`request()` wrapper attaches `X-API-Key` automatically when the NavBar's key field has one set - see
+[Authentication](#authentication-apiauthpy).
 
 **Verification history**: every addition to this dashboard has followed the same two-step pattern, since
 no browser/screenshot tool is available while building it - first exercise the exact API calls each page
@@ -600,3 +639,9 @@ present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was cho
   tier *values*, especially the cross-industry differences between packs. Those remain engineering
   judgment, honestly labeled as such in each pack's YAML and in `policies/README.md`, and still need
   review by someone with real regulatory/legal expertise before being relied on for compliance decisions.
+- **Multi-user authentication/authorization.** The single-shared-API-key model (see
+  [Authentication](#authentication-apiauthpy)) answers "can this client reach the API at all," not "which
+  user did this" — there's no concept of separate accounts, roles, or per-user audit trail. Deliberately
+  out of scope for this pass; a real per-user identity system is a substantially bigger feature (user
+  table, session/token handling, a login UI) that can be layered on top of the current gate later if an
+  organization actually needs to distinguish who ran a given scan, rather than just gating the API itself.
