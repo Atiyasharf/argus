@@ -641,6 +641,14 @@ MIT-CMU/Apache-2.0 respectively and all clear the same gate. `.doc`/`.xls` (the 
 formats) are deliberately unsupported partly *because* of this gate - the realistic library options for
 reading them pull in GPL-licensed tooling in places, which this project can't ship.
 
+**`_license_strings` gap found and fixed while adding these dependencies (2026-08-10)**: `pypdf` and
+`Pillow` both declare their license only via PEP 639's `License-Expression` metadata field, with an empty
+legacy `License` field and no `License ::` classifiers at all. The check previously only read those two
+older fields, meaning a GPL/AGPL package using only the newer `License-Expression` style would have
+passed silently - not because it was verified safe, but because it was never actually read. Now reads all
+three (`scripts/tests/test_check_licenses.py` covers each one, plus a package that hides an `AGPL` in
+`License-Expression` behind a permissive-looking classifier - still caught).
+
 ## Known behaviors
 
 - **Detectors overlap, but a fully-contained weaker match is suppressed.** A single piece of text can

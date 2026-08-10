@@ -10,10 +10,20 @@ from importlib import metadata
 
 
 def _license_strings(dist: metadata.Distribution) -> str:
+    # Three places a package can declare its license, and a package only
+    # needs to use one of them - checking just the first two silently lets
+    # anything declared only via License-Expression through unexamined.
+    # Found while adding pypdf/Pillow for the document/image connectors:
+    # both declare via PEP 639's License-Expression field only, leaving
+    # their legacy License field and Classifier list empty - a GPL/AGPL
+    # dependency using the same newer-only style would have passed this
+    # check silently before this fix, not because it was verified safe,
+    # but because it was never actually read.
     license_field = dist.metadata.get("License", "") or ""
+    license_expression = dist.metadata.get("License-Expression", "") or ""
     classifiers = dist.metadata.get_all("Classifier") or []
     license_classifiers = [c for c in classifiers if c.startswith("License ::")]
-    return " ".join([license_field, *license_classifiers])
+    return " ".join([license_field, license_expression, *license_classifiers])
 
 
 def _is_disallowed(license_text: str) -> bool:
