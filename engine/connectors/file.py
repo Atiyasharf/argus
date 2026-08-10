@@ -28,20 +28,33 @@ from PIL import Image
 # This can't be fixed by "extracting better" - the wrap already happened
 # when the PDF was created; the unwrapped original text was never encoded
 # in the file. The best available fix is a text-level heuristic: rejoin a
-# newline (or other whitespace) that sits directly between two digits, or
-# between a digit and a dash, on the theory that a real sentence or a
-# genuinely separate field boundary is rarely digit-or-dash on BOTH sides
-# of the break, while a wrapped number always is. It's still a heuristic,
-# not a fix with a correctness proof: two genuinely separate all-digit
-# fields sitting back-to-back with no other separator (e.g. a CNIC column
-# immediately followed by an NTN column, both wrapped, with nothing
-# letter-like between them) can still get incorrectly joined into one
-# unmatched blob - see test_pdf_adjacent_alldigit_fields_can_still_merge
-# for that known, deliberately-not-silently-hidden limitation. Verified
-# against a real reported case: this recovers Passport/IBAN/mobile numbers
-# that were previously lost completely, at the cost of not always
-# recovering two immediately-adjacent all-digit fields.
-_WRAPPED_DIGIT_GAP = re.compile(r"(?<=[\d-])\s+(?=[\d-])")
+# LINE BREAK that sits directly between two digits, or between a digit and
+# a dash, on the theory that a real sentence or a genuinely separate field
+# boundary is rarely digit-or-dash on BOTH sides of a line break, while a
+# wrapped number always is.
+#
+# Deliberately anchored on an actual newline, not "any whitespace" - an
+# earlier version of this matched bare spaces too, which silently corrupted
+# ordinary same-line, space-separated table rows: a CNIC column immediately
+# followed by an NTN column on one visual line (never wrapped at all) got
+# its separating space eaten the same way a genuine wrap point would,
+# destroying the CNIC match and garbling the NTN one. Real PDFs render
+# same-line content with spaces, not embedded newlines, so requiring a
+# newline in the gap fixes that regression without losing the original
+# wrapped-line recovery.
+#
+# It's still a heuristic, not a fix with a correctness proof: two genuinely
+# separate all-digit fields sitting back-to-back across an actual wrapped
+# line break, with no other separator (e.g. a CNIC column immediately
+# followed by an NTN column, both wrapped, with nothing letter-like between
+# them) can still get incorrectly joined into one unmatched blob - see
+# test_pdf_adjacent_alldigit_fields_can_still_merge for that known,
+# deliberately-not-silently-hidden limitation. Verified against a real
+# reported case: this recovers Passport/IBAN/mobile numbers that were
+# previously lost completely, at the cost of not always recovering two
+# immediately-adjacent all-digit fields that wrapped across the same line
+# break.
+_WRAPPED_DIGIT_GAP = re.compile(r"(?<=[\d-])[ \t]*\n[ \t\n]*(?=[\d-])")
 
 
 def _rejoin_wrapped_digit_runs(text: str) -> str:

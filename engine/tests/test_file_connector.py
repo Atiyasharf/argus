@@ -254,6 +254,30 @@ def test_pdf_does_not_join_across_unrelated_prose():
     assert "that happens to span two lines." in text
 
 
+def test_pdf_does_not_merge_adjacent_columns_on_one_unwrapped_line():
+    # Regression: an earlier version of the rejoin heuristic matched *any*
+    # whitespace, not just a line break, between two digit/dash characters.
+    # That silently corrupted an ordinary, never-wrapped table row where a
+    # CNIC column is immediately followed by an NTN column on the *same*
+    # visual line, separated only by a single space (real reported case) -
+    # the space got eaten the same way a genuine wrap point would, deleting
+    # the CNIC match entirely and mangling the NTN one. Anchoring the
+    # heuristic on an actual newline (not a bare space) fixes this: nothing
+    # here ever wrapped, so nothing should be touched.
+    content = _build_pdf(
+        [
+            "1 Test User 30001-1000001-2 1000001-1 PA0000001",
+            "PK11TEST1000000000000001 +92 311 1000001",
+        ]
+    )
+    text = file_connector.extract_text("row.pdf", content)
+    matches = detect_all(text)
+    types_found = {m.detector for m in matches}
+    assert types_found == {"CNIC", "NTN", "PASSPORT", "IBAN_PK", "MOBILE_PK"}
+    cnic_matches = [m for m in matches if m.detector == "CNIC"]
+    assert cnic_matches[0].text == "30001-1000001-2"
+
+
 # ---------------------------------------------------------------- .png
 
 

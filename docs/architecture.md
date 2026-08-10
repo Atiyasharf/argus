@@ -153,17 +153,27 @@ themselves.
       isolated on their own line after the rest of the IBAN wrapped away from it). The reported symptom
       was a whole document of real CNICs/IBANs/Passports reading as nothing but a string of
       low-confidence NTNs - every real field silently lost, with only an incidental false-positive-shaped
-      match surviving. Fix: after extraction, collapse any whitespace/newline that sits directly between
-      two digits, or between a digit and a dash, on the theory that a genuine sentence or field boundary
-      is rarely digit-or-dash on *both* sides of a break, while a wrapped number always is. **Not a
-      complete fix** - two genuinely separate all-digit fields sitting back-to-back with nothing
-      letter-like between them (e.g. a wrapped CNIC column immediately followed by a wrapped NTN column)
-      can still get incorrectly merged into one unmatched blob, since that boundary is textually
-      indistinguishable from an internal wrap point. Verified against a reconstruction of the actual
-      reported case: Passport/IBAN/mobile-number fields - each adjacent to a letter, not another
-      all-digit field - now recover correctly; the CNIC-immediately-followed-by-NTN case does not, and
-      is covered by a test (`test_pdf_adjacent_alldigit_fields_can_still_merge`) specifically so this
-      remains a known, deliberate limitation rather than a silent one.
+      match surviving. Fix: after extraction, collapse a **line break** that sits directly between two
+      digits, or between a digit and a dash, on the theory that a genuine sentence or field boundary is
+      rarely digit-or-dash on *both* sides of a line break, while a wrapped number always is. **Not a
+      complete fix** - two genuinely separate all-digit fields sitting back-to-back across an actual
+      wrapped line break, with nothing letter-like between them (e.g. a wrapped CNIC column immediately
+      followed by a wrapped NTN column) can still get incorrectly merged into one unmatched blob, since
+      that boundary is textually indistinguishable from an internal wrap point. Verified against a
+      reconstruction of the actual reported case: Passport/IBAN/mobile-number fields - each adjacent to a
+      letter, not another all-digit field - now recover correctly; the CNIC-immediately-followed-by-NTN
+      case does not, and is covered by a test (`test_pdf_adjacent_alldigit_fields_can_still_merge`)
+      specifically so this remains a known, deliberate limitation rather than a silent one.
+      - **Regression fixed same day**: the first version of this heuristic matched *any* whitespace, not
+        just a line break, between two digit/dash characters. That silently corrupted ordinary,
+        never-wrapped table rows: a CNIC column immediately followed by an NTN column on the *same*
+        visual line, separated only by a single space, got that space eaten the same way a genuine wrap
+        point would - deleting the CNIC match entirely and mangling the NTN one. Reported by the user with
+        a real 9-column table row (`ID Name CNIC NTN Passport Bank Account Phone Email`) where nothing had
+        actually wrapped. Fixed by anchoring `_WRAPPED_DIGIT_GAP` on an actual `\n` instead of bare `\s+` -
+        real PDFs render same-line content with spaces, never embedded newlines, so requiring a newline in
+        the gap recovers the original wrapped-line fix without touching same-line, space-separated columns.
+        Covered by `test_pdf_does_not_merge_adjacent_columns_on_one_unwrapped_line`.
   - **`.png`** is OCR via Tesseract, through the `pytesseract` wrapper - `pytesseract` only wraps the
     `tesseract` CLI binary, it isn't an OCR engine itself, so the real engine is installed via `apt-get`
     in `deploy/api.Dockerfile`, not pip. This is the one connector in the whole codebase that isn't
