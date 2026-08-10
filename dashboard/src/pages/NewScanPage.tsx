@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import {
   ApiError,
   getJob,
@@ -71,9 +71,15 @@ async function waitForJob(jobId: string, onStatus: (status: string) => void): Pr
   }
 }
 
+function initialPolicyFrom(searchParams: URLSearchParams): PolicyName {
+  const requested = searchParams.get('policy')
+  return (POLICIES as readonly string[]).includes(requested ?? '') ? (requested as PolicyName) : 'default'
+}
+
 export default function NewScanPage() {
+  const [searchParams] = useSearchParams()
   const [mode, setMode] = useState<Mode>('text')
-  const [policy, setPolicy] = useState<PolicyName>('default')
+  const [policy, setPolicy] = useState<PolicyName>(() => initialPolicyFrom(searchParams))
   const [runAsync, setRunAsync] = useState(false)
 
   const [text, setText] = useState('')

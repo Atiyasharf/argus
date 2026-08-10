@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { NavLink } from 'react-router'
+import { Link, NavLink } from 'react-router'
 import { getApiKey, setApiKey } from '../api'
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
@@ -20,11 +20,14 @@ export default function NavBar() {
   return (
     <header className="border-b border-[var(--border)] bg-[var(--surface)]">
       <div className="mx-auto flex max-w-5xl items-center gap-6 px-6 py-3">
-        <span className="font-mono text-sm font-bold tracking-wide text-[var(--accent-ink)]">
+        <Link to="/" className="font-mono text-sm font-bold tracking-wide text-[var(--accent-ink)]">
           ARGUS
-        </span>
+        </Link>
         <nav className="flex gap-1">
           <NavLink to="/" end className={linkClass}>
+            Home
+          </NavLink>
+          <NavLink to="/scan" className={linkClass}>
             New scan
           </NavLink>
           <NavLink to="/jobs" className={linkClass}>
