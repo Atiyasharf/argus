@@ -143,7 +143,7 @@ themselves.
     dependency than reading text a PDF already carries, so it's out of scope for this pass. An
     empty-owner-password-protected PDF is opened transparently; a genuinely password-protected one raises
     a clear error rather than a cryptic pypdf exception.
-    - **Narrow-table-column wrapping (fixed 2026-08-10, `_rejoin_wrapped_digit_runs`).** Reported bug: a
+    - **Narrow-table-column wrapping (fixed 2026-08-10/11, `_rejoin_wrapped_digit_runs`).** Reported bug: a
       real PDF with narrow table columns wraps long values (CNIC, NTN, IBAN, Passport, mobile numbers)
       across multiple visual lines *within a single cell* - the wrap happens at PDF-creation time, so the
       unwrapped original text was never encoded in the file, and no extraction *mode* can recover it.
@@ -153,27 +153,32 @@ themselves.
       isolated on their own line after the rest of the IBAN wrapped away from it). The reported symptom
       was a whole document of real CNICs/IBANs/Passports reading as nothing but a string of
       low-confidence NTNs - every real field silently lost, with only an incidental false-positive-shaped
-      match surviving. Fix: after extraction, collapse a **line break** that sits directly between two
-      digits, or between a digit and a dash, on the theory that a genuine sentence or field boundary is
-      rarely digit-or-dash on *both* sides of a line break, while a wrapped number always is. **Not a
-      complete fix** - two genuinely separate all-digit fields sitting back-to-back across an actual
-      wrapped line break, with nothing letter-like between them (e.g. a wrapped CNIC column immediately
-      followed by a wrapped NTN column) can still get incorrectly merged into one unmatched blob, since
-      that boundary is textually indistinguishable from an internal wrap point. Verified against a
-      reconstruction of the actual reported case: Passport/IBAN/mobile-number fields - each adjacent to a
-      letter, not another all-digit field - now recover correctly; the CNIC-immediately-followed-by-NTN
-      case does not, and is covered by a test (`test_pdf_adjacent_alldigit_fields_can_still_merge`)
-      specifically so this remains a known, deliberate limitation rather than a silent one.
-      - **Regression fixed same day**: the first version of this heuristic matched *any* whitespace, not
-        just a line break, between two digit/dash characters. That silently corrupted ordinary,
-        never-wrapped table rows: a CNIC column immediately followed by an NTN column on the *same*
-        visual line, separated only by a single space, got that space eaten the same way a genuine wrap
-        point would - deleting the CNIC match entirely and mangling the NTN one. Reported by the user with
-        a real 9-column table row (`ID Name CNIC NTN Passport Bank Account Phone Email`) where nothing had
-        actually wrapped. Fixed by anchoring `_WRAPPED_DIGIT_GAP` on an actual `\n` instead of bare `\s+` -
-        real PDFs render same-line content with spaces, never embedded newlines, so requiring a newline in
-        the gap recovers the original wrapped-line fix without touching same-line, space-separated columns.
-        Covered by `test_pdf_does_not_merge_adjacent_columns_on_one_unwrapped_line`.
+      match surviving.
+      - **v1 (digit-adjacent line-break collapse)** and **v2 (space-vs-newline regression fix)** were the
+        first two iterations - both superseded, see git history if needed. v2 still left a documented
+        "known limitation": a wrapped CNIC immediately followed by a wrapped NTN, nothing letter-like
+        between them, couldn't be told apart from an internal wrap point, so the two fields merged into one
+        unmatched blob. **The user then hit exactly that limitation in a real document** (a 9-column table
+        row where the row itself wraps across lines, and the Name column happens to end in a digit right
+        before the CNIC column) - reported as "CNIC still not being read."
+      - **v3 (current): shape-aware reconstruction, not a blanket collapse.** CNIC/NTN/PASSPORT/IBAN_PK
+        each get their own pattern built from their *real* detector regex (see `engine/detectors/{cnic,
+        ntn,passport,iban_pk}.py`), with an optional line break tolerated at every position in that exact
+        shape. Because each pattern stops at its own field's known total length, it can never wander into
+        a neighboring field's characters - which is what actually fixes the CNIC-then-NTN case: CNIC's
+        pattern claims exactly its 15 characters and stops, so the NTN right after it is never at risk of
+        being absorbed. `MOBILE_PK` deliberately gets no dedicated pattern - its own tight regex already
+        uses `\s` (which matches `\n`) at every plausible wrap point, so a wrapped mobile number already
+        matches without help; the one gap (a wrap landing mid-operator-code, e.g. between "3" and the next
+        2 digits) is narrow enough to leave as an unaddressed edge case. The old blanket "collapse any
+        digit-adjacent line break" fallback was **removed entirely**, not layered on top - keeping it would
+        have undone the shape-aware fix, since it couldn't tell "a boundary the shape-aware pass correctly
+        left alone" from "a wrap point it didn't know about," and would re-merge the former.
+      - Verified against a live reconstruction of the real reported table row (name ending in a digit,
+        wrapping into the CNIC column) through the running containers: CNIC/NTN/Passport/IBAN/Mobile all
+        recover correctly, including the previously-impossible adjacent CNIC+NTN case, now covered by
+        `test_pdf_recovers_adjacent_wrapped_cnic_and_ntn_with_no_separator` and
+        `test_pdf_recovers_cnic_wrapped_right_after_a_digit_ending_name`.
   - **`.png`** is OCR via Tesseract, through the `pytesseract` wrapper - `pytesseract` only wraps the
     `tesseract` CLI binary, it isn't an OCR engine itself, so the real engine is installed via `apt-get`
     in `deploy/api.Dockerfile`, not pip. This is the one connector in the whole codebase that isn't

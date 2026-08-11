@@ -194,6 +194,12 @@ def test_scanned_pdf_with_no_text_layer_yields_empty_text():
 # field (e.g. an IBAN's last 7 digits, isolated on their own line). The
 # tool then looks like it found nothing but low-confidence NTNs, when the
 # real problem is that everything else was silently lost to wrapping.
+#
+# Fixed via shape-aware reconstruction (see the module comment in
+# engine/connectors/file.py above _SHAPE_PATTERNS): each of CNIC/NTN/
+# PASSPORT/IBAN_PK has its own line-break-tolerant pattern mirroring its
+# real detector shape, so a wrapped fragment is rejoined without ever
+# reaching into a neighboring field's characters.
 
 
 def test_pdf_recovers_a_field_wrapped_across_three_lines():
@@ -209,10 +215,8 @@ def test_pdf_recovers_a_field_wrapped_across_three_lines():
 
 def test_pdf_recovers_wrapped_iban_and_passport_next_to_each_other():
     # IBAN and Passport are both wrapped, back-to-back, same as the
-    # reported bug's table layout - and both recover correctly here
-    # specifically *because* a letter ("P") sits at the join point, not a
-    # digit or dash, so the rejoin heuristic correctly leaves that boundary
-    # alone instead of merging the two fields together.
+    # reported bug's table layout - and both recover correctly since each
+    # has its own shape pattern that stops at its own known length.
     content = _build_pdf(
         [
             "PK11TEST100000000",
@@ -228,26 +232,49 @@ def test_pdf_recovers_wrapped_iban_and_passport_next_to_each_other():
     assert "PASSPORT" in types_found
 
 
-def test_pdf_adjacent_alldigit_fields_can_still_merge():
-    # Known, documented limitation (see the _WRAPPED_DIGIT_GAP comment in
-    # engine/connectors/file.py): when a wrapped CNIC is immediately
-    # followed by a wrapped NTN with nothing letter-like between them, the
-    # heuristic can't distinguish "wrap point inside one field" from "real
-    # boundary between two fields" - both look identical (digit/dash on
-    # both sides of a newline). The two fields get joined into one blob
-    # that matches neither cleanly. This test exists so that if this ever
-    # gets fixed, someone updates this test deliberately rather than being
-    # surprised by it changing - not because the merge is desired behavior.
+def test_pdf_recovers_adjacent_wrapped_cnic_and_ntn_with_no_separator():
+    # Previously a known, documented limitation: a wrapped CNIC immediately
+    # followed by a wrapped NTN, nothing letter-like between them, used to
+    # get joined into one unmatched blob because the old heuristic couldn't
+    # tell "wrap point inside one field" from "real boundary between two
+    # fields" - both looked like a digit/dash on both sides of a newline.
+    # Fixed by shape-aware reconstruction: CNIC's pattern stops at exactly
+    # 15 characters (5+1+7+1+1), so it can never wander into the NTN that
+    # follows, and the NTN pattern then finds its own fragment independently.
     content = _build_pdf(["30001-", "1000001-2", "1000001-1"])  # CNIC then NTN, no separator
     text = file_connector.extract_text("adjacent.pdf", content)
     matches = detect_all(text)
-    assert not any(m.detector == "CNIC" and m.text == "30001-1000001-2" for m in matches)
+    cnic_matches = [m for m in matches if m.detector == "CNIC"]
+    ntn_matches = [m for m in matches if m.detector == "NTN"]
+    assert cnic_matches and cnic_matches[0].text == "30001-1000001-2"
+    assert any(m.text == "1000001-1" for m in ntn_matches)
+
+
+def test_pdf_recovers_cnic_wrapped_right_after_a_digit_ending_name():
+    # Real reported case: a wide table row wraps across multiple lines, and
+    # the name column ("Test User 1") happens to end in a digit right before
+    # the CNIC column starts on the next line - so the line break sits
+    # between two digits without either side actually being part of the
+    # CNIC. The shape pattern's `\b` anchor means it only starts matching at
+    # the CNIC's own first digit, not one digit early, so the leading digit
+    # from the name is correctly left alone.
+    content = _build_pdf(
+        [
+            "ID Name CNIC NTN Passport",
+            "1 Test User 1",
+            "30001-1000001-2 1000001-1 PA0000001",
+        ]
+    )
+    text = file_connector.extract_text("row_wrap.pdf", content)
+    matches = detect_all(text)
+    cnic_matches = [m for m in matches if m.detector == "CNIC"]
+    assert cnic_matches and cnic_matches[0].text == "30001-1000001-2"
 
 
 def test_pdf_does_not_join_across_unrelated_prose():
-    # The rejoin heuristic only fires when *both* sides of a gap are a
-    # digit or a dash - ordinary sentences (letters, punctuation other than
-    # "-") are left completely alone.
+    # The shape patterns only match CNIC/NTN/PASSPORT/IBAN_PK's own exact
+    # digit/letter/dash shapes - ordinary sentences never match any of them,
+    # wrapped or not, so they're left completely alone.
     content = _build_pdf(["This is a normal sentence", "that happens to span two lines."])
     text = file_connector.extract_text("prose.pdf", content)
     assert "This is a normal sentence" in text

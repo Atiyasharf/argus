@@ -27,38 +27,95 @@ from PIL import Image
 #
 # This can't be fixed by "extracting better" - the wrap already happened
 # when the PDF was created; the unwrapped original text was never encoded
-# in the file. The best available fix is a text-level heuristic: rejoin a
-# LINE BREAK that sits directly between two digits, or between a digit and
-# a dash, on the theory that a real sentence or a genuinely separate field
-# boundary is rarely digit-or-dash on BOTH sides of a line break, while a
-# wrapped number always is.
+# in the file. The fix is shape-aware reconstruction: CNIC/NTN/PASSPORT/
+# IBAN_PK each have a fixed total shape (an exact sequence of digit/letter/
+# dash positions mirroring their real detector regex - see engine/detectors/
+# {cnic,ntn,passport,iban_pk}.py), so for each one a "loose" version of that
+# shape is built by allowing an optional LINE BREAK at every position in it.
+# Matching the loose pattern against the raw extracted text finds a field's
+# fragments even when they're split across several lines, and - because the
+# match stops exactly at that field's own known length - it can't
+# accidentally swallow a neighboring field's characters the way a
+# length-unaware heuristic (e.g. "collapse any digit-adjacent newline,
+# wherever it is") would. This is what recovers the previously-impossible
+# case: a wrapped CNIC immediately followed by a wrapped NTN, with nothing
+# letter-like between them - each loose pattern only ever claims exactly its
+# own field's characters, so the CNIC/NTN boundary is never in question.
 #
-# Deliberately anchored on an actual newline, not "any whitespace" - an
-# earlier version of this matched bare spaces too, which silently corrupted
-# ordinary same-line, space-separated table rows: a CNIC column immediately
-# followed by an NTN column on one visual line (never wrapped at all) got
-# its separating space eaten the same way a genuine wrap point would,
-# destroying the CNIC match and garbling the NTN one. Real PDFs render
-# same-line content with spaces, not embedded newlines, so requiring a
-# newline in the gap fixes that regression without losing the original
-# wrapped-line recovery.
+# MOBILE_PK deliberately has no loose pattern here: its own tight regex
+# already uses `\s` (which matches `\n`) at every position where a wrap
+# could plausibly land ("+92\s?", and `[-\s]?` between the digit groups), so
+# a mobile number wrapped at one of those points already matches without any
+# reconstruction - confirmed against the real reported case. The one gap
+# this doesn't cover is a wrap landing mid-operator-code (e.g. between the
+# leading "3" and the next 2 digits), which has no separator in the tight
+# pattern at all; narrow enough, and rare enough in practice, to leave as a
+# known, undocumented-elsewhere edge case rather than add a sixth pattern
+# for.
 #
-# It's still a heuristic, not a fix with a correctness proof: two genuinely
-# separate all-digit fields sitting back-to-back across an actual wrapped
-# line break, with no other separator (e.g. a CNIC column immediately
-# followed by an NTN column, both wrapped, with nothing letter-like between
-# them) can still get incorrectly joined into one unmatched blob - see
-# test_pdf_adjacent_alldigit_fields_can_still_merge for that known,
-# deliberately-not-silently-hidden limitation. Verified against a real
-# reported case: this recovers Passport/IBAN/mobile numbers that were
-# previously lost completely, at the cost of not always recovering two
-# immediately-adjacent all-digit fields that wrapped across the same line
-# break.
-_WRAPPED_DIGIT_GAP = re.compile(r"(?<=[\d-])[ \t]*\n[ \t\n]*(?=[\d-])")
+# Anchored on an actual newline, not "any whitespace" - an earlier version
+# matched bare spaces too, which silently corrupted ordinary same-line,
+# space-separated table rows: a CNIC column immediately followed by an NTN
+# column on one visual line (never wrapped at all) had its separating space
+# eaten the same way a genuine wrap point would, destroying the CNIC match
+# and garbling the NTN one. Real PDFs render same-line content with spaces,
+# not embedded newlines, so requiring a newline in the gap fixes that
+# regression without losing wrapped-line recovery.
+#
+# An earlier version of this fix also tried a blanket "collapse any
+# digit-adjacent newline" fallback pass *after* this shape-aware pass, to
+# catch anything without a dedicated shape. That actively broke the
+# CNIC-immediately-followed-by-NTN case it was meant to help with: the
+# shape-aware pass would correctly stop right at the end of the CNIC, but
+# the blanket pass would then re-collapse the very newline the shape-aware
+# pass had deliberately left alone, re-merging the two fields it had just
+# separated. Removed - every shape this connector needs to recover from a
+# wrap now has its own precise pattern instead.
+_LINE_GAP = r"(?:[ \t]*\n[ \t\n]*)?"
+
+
+def _loose(*tokens: str) -> "re.Pattern[str]":
+    """Builds a shape pattern that also tolerates an optional line-break
+    (never a bare space - see the module comment above) between any two of
+    its positions, so a value split across wrapped PDF lines still matches
+    as one field without also matching across an unrelated same-line gap.
+
+    `\\b` at each end, same as every real detector pattern this mirrors -
+    without it, e.g. the 7-digit NTN shape could match a 7-digit slice out
+    of the *middle* of an unrelated longer digit run, which the tight
+    detector regexes it mirrors would never do (a `\\b` position can't exist
+    between two digits, only at a run's actual start/end)."""
+    return re.compile(r"\b" + _LINE_GAP.join(tokens) + r"\b")
+
+
+_CNIC_DASHED_LOOSE = _loose(*([r"\d"] * 5 + ["-"] + [r"\d"] * 7 + ["-"] + [r"\d"]))
+_CNIC_BARE_LOOSE = _loose(*([r"\d"] * 13))
+_NTN_WITH_SUFFIX_LOOSE = _loose(*([r"\d"] * 7 + ["-"] + [r"\d"]))
+_NTN_BARE_LOOSE = _loose(*([r"\d"] * 7))
+_PASSPORT_LOOSE = _loose(*(["[Pp]", "[Aa]"] + [r"\d"] * 7))
+_IBAN_PK_LOOSE = _loose(*(["[Pp]", "[Kk]"] + [r"\d"] * 2 + [r"[A-Za-z]"] * 4 + [r"\d"] * 16))
+
+# NTN's optional "-<digit>" check-digit suffix means a value can legally end
+# either way - try the longer (with-suffix) shape first so a wrapped
+# "1234567-8" isn't matched as just "1234567" with "-8" left behind.
+_SHAPE_PATTERNS = (
+    _CNIC_DASHED_LOOSE,
+    _CNIC_BARE_LOOSE,
+    _NTN_WITH_SUFFIX_LOOSE,
+    _NTN_BARE_LOOSE,
+    _PASSPORT_LOOSE,
+    _IBAN_PK_LOOSE,
+)
+
+
+def _strip_whitespace(match: "re.Match[str]") -> str:
+    return "".join(match.group().split())
 
 
 def _rejoin_wrapped_digit_runs(text: str) -> str:
-    return _WRAPPED_DIGIT_GAP.sub("", text)
+    for pattern in _SHAPE_PATTERNS:
+        text = pattern.sub(_strip_whitespace, text)
+    return text
 
 # .xls (the legacy pre-2007 binary Excel format) and .doc (the legacy
 # pre-2007 binary Word format) are deliberately not included - .xlsx/.docx
