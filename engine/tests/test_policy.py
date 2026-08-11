@@ -49,10 +49,26 @@ def test_unknown_policy_pack_raises():
         load_policy_pack("does-not-exist")
 
 
+_ALL_DETECTOR_NAMES = {
+    "CNIC", "IBAN_PK", "NTN", "MOBILE_PK", "MRN", "PASSPORT",
+    "DOB", "NAME_ADDRESS_COMBO", "BIOMETRIC_DATA",
+    "CREDIT_CARD", "EMAIL", "IP_ADDRESS", "GPS_COORDINATES", "API_KEY", "PASSWORD", "VEHICLE_REGISTRATION",
+    "TRANSACTION_RECORD", "PATIENT_RECORD", "PRESCRIPTION_LAB_RESULT", "INSURANCE_DETAILS", "CDR",
+    "CHAT_CONTENT", "COURT_RECORD", "EMPLOYEE_RECORD", "PERFORMANCE_REVIEW", "CONTRACT", "TRADE_SECRET",
+    "MNA_DOCUMENT",
+    "RELIGION", "POLITICAL_AFFILIATION", "ETHNICITY", "SEXUAL_ORIENTATION", "CRIMINAL_RECORD",
+}
+
+
+def test_default_pack_covers_every_detector():
+    pack = load_policy_pack("default")
+    assert set(pack) == _ALL_DETECTOR_NAMES
+
+
 @pytest.mark.parametrize("pack_name", ["banking", "telecom", "government", "healthcare"])
 def test_industry_packs_load_and_cover_every_detector(pack_name):
     pack = load_policy_pack(pack_name)
-    assert set(pack) == {"CNIC", "IBAN_PK", "NTN", "MOBILE_PK", "MRN", "PASSPORT"}
+    assert set(pack) == _ALL_DETECTOR_NAMES
 
 
 def test_banking_pack_elevates_ntn_and_mobile_above_default():
@@ -80,9 +96,13 @@ def test_healthcare_pack_elevates_mrn_above_default():
     default = load_policy_pack("default")
     assert healthcare["MRN"] == Tier.RESTRICTED
     assert default["MRN"] == Tier.CONFIDENTIAL
-    # Every other tier still matches default - MRN is the one deliberate difference.
-    other_keys = set(healthcare) - {"MRN"}
+    # Every other tier still matches default except the two other deliberate
+    # clinical-risk elevations added 2026-08-11 (see healthcare.yaml).
+    deliberate_differences = {"MRN", "PATIENT_RECORD", "PRESCRIPTION_LAB_RESULT"}
+    other_keys = set(healthcare) - deliberate_differences
     assert {k: healthcare[k] for k in other_keys} == {k: default[k] for k in other_keys}
+    assert healthcare["PATIENT_RECORD"] == Tier.RESTRICTED
+    assert healthcare["PRESCRIPTION_LAB_RESULT"] == Tier.RESTRICTED
 
 
 def test_classify_matches_respects_selected_policy():

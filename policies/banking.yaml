@@ -35,3 +35,38 @@ tiers:
   PASSPORT: restricted       # core KYC identity document alongside CNIC, same as default. SBP's
                               # AML/CFT KYC/CDD framework lists CNIC/Passport/NICOP/POC together
                               # as acceptable identity documents for account opening.
+
+  # --- Added 2026-08-11 (see default.yaml and docs/architecture.md for the
+  # fuller per-type reasoning) - everything below is kept at default's tier
+  # except TRANSACTION_RECORD, which is elevated: it's core banking activity
+  # data here, not incidental the way it might appear in another industry.
+  DOB: confidential
+  NAME_ADDRESS_COMBO: restricted
+  BIOMETRIC_DATA: restricted
+  CREDIT_CARD: restricted
+  EMAIL: internal
+  IP_ADDRESS: internal
+  GPS_COORDINATES: confidential
+  API_KEY: restricted
+  PASSWORD: restricted
+  VEHICLE_REGISTRATION: internal
+  TRANSACTION_RECORD: restricted   # elevated from default's `confidential`: this IS the core
+                                     # data a banking system holds, not incidental financial
+                                     # mention - engineering judgment, no dedicated statute grades
+                                     # transaction-record confidentiality specifically by industry.
+  PATIENT_RECORD: confidential
+  PRESCRIPTION_LAB_RESULT: confidential
+  INSURANCE_DETAILS: confidential
+  CDR: confidential
+  CHAT_CONTENT: restricted
+  COURT_RECORD: confidential
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted
+  MNA_DOCUMENT: restricted
+  RELIGION: restricted
+  POLITICAL_AFFILIATION: restricted
+  ETHNICITY: restricted
+  SEXUAL_ORIENTATION: restricted
+  CRIMINAL_RECORD: restricted

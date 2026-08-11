@@ -26,3 +26,37 @@ tiers:
                               # other industry pack where it might appear incidentally.
                               # This is clinical-risk reasoning, not derived from statute -
                               # no Pakistani health-data law defines an MRN sensitivity tier.
+
+  # --- Added 2026-08-11 (see default.yaml and docs/architecture.md for the
+  # fuller per-type reasoning) - everything below is kept at default's tier
+  # except PATIENT_RECORD and PRESCRIPTION_LAB_RESULT, elevated the same way
+  # MRN is above: core clinical data here, not incidental.
+  DOB: confidential
+  NAME_ADDRESS_COMBO: restricted
+  BIOMETRIC_DATA: restricted
+  CREDIT_CARD: restricted
+  EMAIL: internal
+  IP_ADDRESS: internal
+  GPS_COORDINATES: confidential
+  API_KEY: restricted
+  PASSWORD: restricted
+  VEHICLE_REGISTRATION: internal
+  TRANSACTION_RECORD: confidential
+  PATIENT_RECORD: restricted        # elevated from default's `confidential`: same clinical-risk
+                                      # reasoning as MRN above - core patient data in this context.
+  PRESCRIPTION_LAB_RESULT: restricted  # elevated from default's `confidential`: same reasoning -
+                                      # direct clinical detail, not incidental here.
+  INSURANCE_DETAILS: confidential
+  CDR: confidential
+  CHAT_CONTENT: restricted
+  COURT_RECORD: confidential
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted
+  MNA_DOCUMENT: restricted
+  RELIGION: restricted
+  POLITICAL_AFFILIATION: restricted
+  ETHNICITY: restricted
+  SEXUAL_ORIENTATION: restricted
+  CRIMINAL_RECORD: restricted

@@ -32,3 +32,42 @@ tiers:
   PASSPORT: restricted       # not core telecom data (SIM registration is CNIC-based per the
                               # Subscribers Antecedents Verification Regulations 2015, not
                               # passport-based); kept at default's tier
+
+  # --- Added 2026-08-11 (see default.yaml and docs/architecture.md for the
+  # fuller per-type reasoning) - everything below is kept at default's tier
+  # except CDR, elevated the same way MOBILE_PK is above: call detail
+  # records are the core subscriber data PTA's 2015 Regulations require
+  # operators to keep confidential, not incidental data here.
+  DOB: confidential
+  NAME_ADDRESS_COMBO: restricted
+  BIOMETRIC_DATA: restricted       # PTA's own Multi Finger Biometric Verification System (MBVS)
+                                     # for SIM issuance makes this directly core telecom data, not
+                                     # just kept at default - still `restricted` either way, same
+                                     # value, noted because the *reason* is genuinely telecom-specific.
+  CREDIT_CARD: restricted
+  EMAIL: internal
+  IP_ADDRESS: internal
+  GPS_COORDINATES: confidential
+  API_KEY: restricted
+  PASSWORD: restricted
+  VEHICLE_REGISTRATION: internal
+  TRANSACTION_RECORD: confidential
+  PATIENT_RECORD: confidential
+  PRESCRIPTION_LAB_RESULT: confidential
+  INSURANCE_DETAILS: confidential
+  CDR: restricted                  # elevated from default's `confidential`: the core subscriber
+                                     # call-record data PTA's Subscribers Antecedents Verification
+                                     # Regulations 2015 requires operators to keep confidential -
+                                     # same reasoning as MOBILE_PK's elevation in this pack.
+  CHAT_CONTENT: restricted
+  COURT_RECORD: confidential
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted
+  MNA_DOCUMENT: restricted
+  RELIGION: restricted
+  POLITICAL_AFFILIATION: restricted
+  ETHNICITY: restricted
+  SEXUAL_ORIENTATION: restricted
+  CRIMINAL_RECORD: restricted

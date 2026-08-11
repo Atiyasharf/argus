@@ -31,3 +31,39 @@ tiers:
   MRN: confidential      # not a government-specific data type; kept at default's tier
   PASSPORT: restricted  # government-issued document (Passport Act 1974, administered by
                           # DGIP - itself a government body); same as default
+
+  # --- Added 2026-08-11 (see default.yaml and docs/architecture.md for the
+  # fuller per-type reasoning) - everything below is kept at default's tier
+  # except COURT_RECORD, elevated: this pack covers government recordkeeping
+  # generally, and court/case records are core to that in a way they're
+  # only incidental elsewhere.
+  DOB: confidential
+  NAME_ADDRESS_COMBO: restricted
+  BIOMETRIC_DATA: restricted       # NADRA is itself a government body; its own CNIC-issuance
+                                     # biometric records make this core, not incidental, data here
+  CREDIT_CARD: restricted
+  EMAIL: internal
+  IP_ADDRESS: internal
+  GPS_COORDINATES: confidential
+  API_KEY: restricted
+  PASSWORD: restricted
+  VEHICLE_REGISTRATION: internal
+  TRANSACTION_RECORD: confidential
+  PATIENT_RECORD: confidential
+  PRESCRIPTION_LAB_RESULT: confidential
+  INSURANCE_DETAILS: confidential
+  CDR: confidential
+  CHAT_CONTENT: restricted
+  COURT_RECORD: restricted         # elevated from default's `confidential`: core government
+                                     # recordkeeping data in this pack's context, not incidental -
+                                     # engineering judgment, no statute grades this by industry.
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted
+  MNA_DOCUMENT: restricted
+  RELIGION: restricted
+  POLITICAL_AFFILIATION: restricted
+  ETHNICITY: restricted
+  SEXUAL_ORIENTATION: restricted
+  CRIMINAL_RECORD: restricted

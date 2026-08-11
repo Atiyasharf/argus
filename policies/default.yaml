@@ -15,3 +15,57 @@ tiers:
                              # in a health-specific context this rises to restricted, since
                              # there it's the direct key into a patient's full medical history
   PASSPORT: restricted     # government-issued international identity document, same tier as CNIC
+
+  # --- Added 2026-08-11 (batch: DOB/identity-combo/biometric/financial/
+  # contact/credentials/legal/HR/special-category/location detectors). See
+  # docs/architecture.md's Detectors section for the fuller reasoning behind
+  # each - kept brief here given the number of entries. None of these have a
+  # Pakistani statute grading their *relative* sensitivity any more than the
+  # detectors above do (see policies/README.md); tiers are engineering
+  # judgment throughout.
+
+  DOB: confidential                # identifying on its own; Pakistan's (unenacted) PDPB draft
+                                     # named full name + DOB together as "sensitive personal data"
+  NAME_ADDRESS_COMBO: restricted   # name + enough location detail to find someone -
+                                     # identity-establishing, same tier as CNIC/Passport
+  BIOMETRIC_DATA: restricted       # irreversible physical identifier (can't be reissued like a
+                                     # password) - GDPR treats biometric data as its highest-
+                                     # sensitivity "special category"; matches PTA/NADRA's own real
+                                     # biometric SIM-verification program (see biometric.py)
+
+  CREDIT_CARD: restricted          # direct financial access, same reasoning as IBAN_PK
+  EMAIL: internal                  # contact info, same tier as MOBILE_PK
+  IP_ADDRESS: internal             # weaker identifier than a phone/CNIC on its own; private/
+                                     # internal-range addresses are detected but capped lower still
+  GPS_COORDINATES: confidential    # a precise location is a significant privacy exposure -
+                                     # more revealing than a phone number, though not a national ID
+  API_KEY: restricted              # not personal data, but a leaked key is a direct system-
+                                     # compromise vector - operationally as dangerous as any PII here
+  PASSWORD: restricted             # direct credential compromise
+  VEHICLE_REGISTRATION: internal   # identifies a vehicle/owner, weaker link than CNIC/Passport
+
+  # Content-category "mentions" (engine/detectors/mentions.py) - keyword-
+  # phrase evidence only, never a validated value; see that module's own
+  # header comment for why these are capped at Low/Medium confidence
+  # regardless of tier.
+  TRANSACTION_RECORD: confidential
+  PATIENT_RECORD: confidential      # see healthcare.yaml: elevated to restricted there
+  PRESCRIPTION_LAB_RESULT: confidential  # see healthcare.yaml: elevated to restricted there
+  INSURANCE_DETAILS: confidential
+  CDR: confidential                 # call detail records; see telecom.yaml: elevated to
+                                      # restricted there, same reasoning as MOBILE_PK's elevation
+  CHAT_CONTENT: restricted          # actual message content, more invasive than metadata
+  COURT_RECORD: confidential
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted          # severe, direct business harm if leaked
+  MNA_DOCUMENT: restricted          # market-sensitive; leak risk includes insider-trading exposure
+
+  # Special-category attributes (GDPR-equivalent) - uniformly restricted,
+  # same tier as CNIC/Passport, with no industry-specific reason to differ.
+  RELIGION: restricted
+  POLITICAL_AFFILIATION: restricted
+  ETHNICITY: restricted
+  SEXUAL_ORIENTATION: restricted
+  CRIMINAL_RECORD: restricted

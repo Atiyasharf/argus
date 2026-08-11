@@ -1,0 +1,183 @@
+import re
+from typing import Dict, List, Sequence
+
+from .base import Confidence, Match
+
+# ============================================================================
+# READ THIS BEFORE ADDING TO OR RELYING ON ANYTHING IN THIS FILE
+#
+# Every other detector in this package (CNIC, IBAN_PK, NTN, ...) extracts a
+# specific, independently-checkable VALUE - a number with a shape, sometimes
+# a checksum. The categories below have no such value: "this document
+# discusses a patient's diagnosis" or "this document mentions someone's
+# religion" isn't a string with a format, it's a *topic*, and reliably
+# recognizing a topic from free text is a document-classification/NLP
+# problem, not a regex problem. This module does NOT solve that problem - it
+# does the much cruder thing a regex actually can do: flag when a
+# *distinctive keyword or phrase* associated with the topic appears. That is
+# real signal, but it is categorically weaker than every other detector here,
+# which is why every match from this module is capped at Low confidence
+# (Medium for the label-anchored special-category attributes below, since an
+# explicit "Religion:"-style label is somewhat stronger evidence than a bare
+# phrase) and never validated against a real format.
+#
+# Built at the user's explicit request after being told directly this
+# approach would be unreliable (see the conversation this shipped in) -
+# treat every match from this module as a hint worth a human's attention,
+# never as a confirmed finding.
+# ============================================================================
+
+
+# ---------------------------------------------------------------- Bucket B:
+# document/content categories. Multi-word, reasonably distinctive phrases -
+# deliberately avoiding single common words, which would fire constantly on
+# unrelated text (e.g. matching the bare word "contract" would flag any
+# sentence using the ordinary English word, not just legal documents).
+_CONTENT_CATEGORIES: Dict[str, Sequence[str]] = {
+    "TRANSACTION_RECORD": [
+        "transaction id",
+        "transaction record",
+        "wire transfer",
+        "fund transfer",
+        "transaction history",
+        "payment reference",
+    ],
+    "PATIENT_RECORD": [
+        "diagnosed with",
+        "patient record",
+        "medical history",
+        "clinical notes",
+        "chief complaint",
+    ],
+    "PRESCRIPTION_LAB_RESULT": [
+        "prescription",
+        "prescribed dosage",
+        "lab result",
+        "laboratory result",
+        "test result",
+    ],
+    "INSURANCE_DETAILS": [
+        "insurance policy",
+        "policy number",
+        "health insurance",
+        "insurance claim",
+        "sum insured",
+    ],
+    "CDR": [
+        "call detail record",
+        "call log",
+        "call duration",
+        "calling number",
+        "called number",
+    ],
+    "CHAT_CONTENT": [
+        "chat log",
+        "chat history",
+        "message thread",
+        "conversation transcript",
+    ],
+    "COURT_RECORD": [
+        "court order",
+        "case number",
+        "fir no",
+        "plaintiff",
+        "defendant",
+        "hearing date",
+    ],
+    "EMPLOYEE_RECORD": [
+        "employee id",
+        "employee record",
+        "personnel file",
+        "employment contract",
+    ],
+    "PERFORMANCE_REVIEW": [
+        "performance review",
+        "performance appraisal",
+        "annual review",
+        "performance rating",
+    ],
+    "CONTRACT": [
+        "this agreement",
+        "non-disclosure agreement",
+        "party of the first part",
+        "witnesseth",
+    ],
+    "TRADE_SECRET": [
+        "trade secret",
+        "proprietary and confidential",
+        "confidential and proprietary",
+    ],
+    "MNA_DOCUMENT": [
+        "merger agreement",
+        "acquisition agreement",
+        "due diligence",
+        "letter of intent",
+        "definitive agreement",
+    ],
+}
+
+# ------------------------------------------------------- Bucket C: GDPR-style
+# "special category" attributes. Deliberately NOT bare keyword matching -
+# unlike Bucket B's phrases, the natural vocabulary for these (group names,
+# religions, orientations) consists of ordinary words used constantly in
+# completely unrelated, harmless contexts ("Punjabi cuisine", "the gay rights
+# movement in the news", "a Muslim-majority country") - matching those words
+# anywhere would misfire constantly and is exactly the kind of crude,
+# unreliable behavior flagged as a concern before building this. Instead,
+# these only match an EXPLICIT LABELED FIELD (the way MRN/PASSWORD/DOB
+# require a label before matching at all) - a form or record that actually
+# states "Religion: ..." / "Ethnicity: ..." / etc. This is far more limited
+# (free-text mentions are never caught) but far less likely to misfire.
+_SPECIAL_CATEGORY_LABELS: Dict[str, str] = {
+    "RELIGION": r"Religion(?:\s*/\s*Faith)?",
+    "POLITICAL_AFFILIATION": r"Political\s+(?:Affiliation|Party)",
+    "ETHNICITY": r"Ethnicity|Caste",
+    "SEXUAL_ORIENTATION": r"Sexual\s+Orientation",
+    "CRIMINAL_RECORD": r"Criminal\s+Record|Prior\s+Convictions?",
+}
+
+_CONTENT_PATTERNS = {
+    name: re.compile(r"\b(?:" + "|".join(re.escape(p) for p in phrases) + r")\b", re.IGNORECASE)
+    for name, phrases in _CONTENT_CATEGORIES.items()
+}
+_LABEL_PATTERNS = {
+    name: re.compile(rf"\b(?:{label})\s*[:\-]\s*(\S[^\n\r]{{0,49}})", re.IGNORECASE)
+    for name, label in _SPECIAL_CATEGORY_LABELS.items()
+}
+
+_BLANK_VALUES = {"n/a", "na", "none", "unknown", "-", "prefer not to say"}
+
+
+def detect(text: str) -> List[Match]:
+    matches: List[Match] = []
+
+    for name, pattern in _CONTENT_PATTERNS.items():
+        for m in pattern.finditer(text):
+            matches.append(
+                Match(
+                    detector=name,
+                    text=m.group(),
+                    start=m.start(),
+                    end=m.end(),
+                    confidence=Confidence.LOW,
+                    metadata={"kind": "keyword-mention"},
+                )
+            )
+
+    for name, pattern in _LABEL_PATTERNS.items():
+        for m in pattern.finditer(text):
+            value = m.group(1).strip()
+            if value.lower() in _BLANK_VALUES:
+                continue
+            matches.append(
+                Match(
+                    detector=name,
+                    text=value,
+                    start=m.start(1),
+                    end=m.end(1),
+                    confidence=Confidence.MEDIUM,
+                    metadata={"kind": "labeled-field"},
+                )
+            )
+
+    return matches

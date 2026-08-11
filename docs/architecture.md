@@ -119,6 +119,89 @@ any match a different, strictly-more-confident detector's match fully contains (
 [Known behaviors](#known-behaviors)), and merges what's left, sorted by start offset. Both `api/main.py`
 (sync endpoints) and `api/tasks.py` (Celery tasks) call this for every scan.
 
+### 27 new detectors added 2026-08-11
+
+Requested in one large batch across several data-type categories (identity, financial, contact,
+credentials, government/legal, HR, GDPR-style "special category" attributes, location). Before building,
+the request was split into three buckets and confirmed with the user, since Argus's regex-plus-context
+architecture only really fits one of them well:
+
+- **Bucket A - real, structured values** (own file each, mirroring the six detectors above: a format,
+  independent validation where one exists, context-keyword bump to `high`):
+
+  | Detector | Format | Validation |
+  |---|---|---|
+  | `DOB` | Multiple date shapes (`DD-MM-YYYY`/`DD/MM/YYYY`/`DD.MM.YYYY`, ISO `YYYY-MM-DD`, `DD Month YYYY`, `Month DD, YYYY`) | Real calendar-date validity + a plausible human-lifespan year (1900–current year). **Requires an explicit label** (`DOB`, `Date of Birth`, `Born`, `تاریخ پیدائش`, ...) to match at all - same reasoning as `MRN`: a bare date is indistinguishable from an issue date, expiry date, or any other date by shape alone. |
+  | `NAME_ADDRESS_COMBO` | N/A - see below | N/A |
+  | `BIOMETRIC_DATA` | N/A - see below | N/A |
+  | `CREDIT_CARD` | 13-19 digits, optional single space/dash between digits | Real Luhn checksum (ISO/IEC 7812) |
+  | `EMAIL` | Standard local-part@domain shape | N/A - the format itself is the signal |
+  | `IP_ADDRESS` | IPv4 (octet-range-validated) or full-form IPv6 (no `::` compression) | Private/loopback/link-local/reserved ranges detected and capped at `low` - identifies a position on an internal network, not a specific person, weaker signal than a public address |
+  | `GPS_COORDINATES` | Decimal-degree `lat, long` pair | Range-validated (±90/±180); `(0, 0)` ("Null Island", a common placeholder default) capped at `low` |
+  | `API_KEY` | Known provider prefixes (AWS `AKIA`/`ASIA`, GitHub `ghp_`/`gho_`, Google `AIza`, Stripe `sk_live_`, Slack `xox[baprs]-`, generic `sk-`) reach `high` directly (prefix + length is close to self-validating); a labeled-but-unrecognized secret (`api_key: <opaque value>`) reaches `medium` only |
+  | `PASSWORD` | Label (`Password`/`Pwd`/`Passwd`/`Pass(code)`/`PIN`) + value | Placeholder values (`N/A`, `********`, `changeme`, ...) and degenerate repeats capped at `low` |
+  | `VEHICLE_REGISTRATION` | 2-3 letters + up to 4 digits (e.g. `LEA-1234`) | **Requires a nearby vehicle-related keyword** - the shape alone is far too generic (matches countless invoice/reference numbers) to mean anything without context, same reasoning as `MRN`. Deliberately does *not* exclude I/O/U the way an embossed plate's own random serial does - that's a manufacturing-confusion rule, not a text-matching one, and excluding them would cost real matches on common informal city codes like `KHI` (Karachi). |
+
+  A **Voter ID detector was deliberately not built**, despite being requested: Pakistan has no separate
+  voter ID number. The Election Commission of Pakistan registers voters directly against their
+  NADRA-issued CNIC - there's no distinct card or number to detect. `CNIC` already covers this data type;
+  inventing a fake format would have contradicted the research-before-code discipline every other detector
+  here follows (see `policies/README.md`).
+
+  **`NAME_ADDRESS_COMBO`** (`identity_combo.py`) and **`BIOMETRIC_DATA`** (`biometric.py`) don't fit the
+  "value + validation" table above:
+  - Neither a name nor an address has a matchable format - "Ali Raza" and "123 Main Street" are
+    indistinguishable from any other prose by shape. What real data-protection practice treats as
+    identity-establishing isn't either field alone but the *combination*, so this detector only fires when
+    an explicit `Name:`/`Full Name:` label and an `Address:` label sit within 300 characters of each other
+    (the way a form or record row does) - never on a bare name or bare address alone in free text. That's a
+    known, deliberate coverage gap, not an oversight. The value capture stops at the next `Label:`-looking
+    token (non-greedy, not just end-of-line) - an earlier version ran to end-of-line and, on a real
+    single-line record (`Name: ..., Address: ..., Card: ...`), swallowed unrelated fields straight into the
+    address value, which then silently suppressed the real `CREDIT_CARD` match underneath it via
+    `detect_all`'s containment suppression (see [Known behaviors](#known-behaviors)) - caught during testing,
+    not by the user.
+  - A fingerprint or face scan is never text - what actually appears in a document is a *mention* that
+    biometric data was collected, which is categorically weaker evidence than every other detector here, so
+    matches never exceed `medium`. Grounded in Pakistan's real, large-scale program: PTA's Multi Finger
+    Biometric Verification System (live since Dec 2022, 4-8 fingerprints per SIM issuance matched against
+    NADRA's own database) and PTA's proposed 2026 facial-verification rollout via NADRA's Pak ID app - the
+    keyword list and the required NADRA/SIM/PTA/verification context (a bare "fingerprint" mention alone,
+    e.g. in a museum exhibit description, is not enough) are both drawn from that.
+
+- **Bucket B - document/content-category "mentions"** and **Bucket C - GDPR-style "special category"
+  attributes** (`mentions.py`, one shared module): the user asked for these after being told directly they
+  don't fit this architecture - "patient record", "trade secret", "someone's religion" are *topics*, not
+  values with a shape, and reliably recognizing a topic in free text is a document-classification/NLP
+  problem this codebase has no machinery for. What ships instead is deliberately cruder and is documented
+  as such directly in the module's own header comment: every match is a keyword or phrase hit, never a
+  validated value, and is capped at `low` confidence (Bucket B) or `medium` (Bucket C, see below) -
+  treat every match from this module as a hint worth a human's attention, never a confirmed finding.
+  - **Bucket B** (`TRANSACTION_RECORD`, `PATIENT_RECORD`, `PRESCRIPTION_LAB_RESULT`, `INSURANCE_DETAILS`,
+    `CDR`, `CHAT_CONTENT`, `COURT_RECORD`, `EMPLOYEE_RECORD`, `PERFORMANCE_REVIEW`, `CONTRACT`,
+    `TRADE_SECRET`, `MNA_DOCUMENT`) matches multi-word, reasonably distinctive phrases anywhere in text
+    (e.g. "wire transfer", "chief complaint", "witnesseth") - deliberately never a single common word, which
+    would fire on ordinary unrelated sentences.
+  - **Bucket C** (`RELIGION`, `POLITICAL_AFFILIATION`, `ETHNICITY`, `SEXUAL_ORIENTATION`,
+    `CRIMINAL_RECORD`) is stricter still: it does **not** match bare mentions of a group name anywhere in
+    text at all - "Punjabi cuisine" or "a Muslim-majority country" never match anything. The vocabulary for
+    these categories (religions, ethnic groups, orientations) consists of ordinary words used constantly in
+    completely harmless contexts, so matching would misfire on nearly every document. Instead, these only
+    match an **explicit labeled field** (`Religion:`, `Ethnicity:`/`Caste:`, `Political Affiliation:`,
+    `Sexual Orientation:`, `Criminal Record:`/`Prior Convictions:`) - a real form or record that states the
+    attribute outright, the same label-required pattern `MRN`/`PASSWORD`/`DOB` already use elsewhere in this
+    codebase. Free-text mentions are never caught; that's the tradeoff for not misfiring on harmless prose.
+
+None of the 27 tier assignments in `policies/*.yaml` are sourced from a Pakistani statute grading relative
+sensitivity any more than the original six are (see [Licensing](#licensing-scriptscheck_licensespy) and
+`policies/README.md`'s existing caveat) - `DOB`/`NAME_ADDRESS_COMBO` cite Pakistan's still-unenacted PDPB
+draft (which named full name + DOB together as sensitive) as directional support only, `BIOMETRIC_DATA`
+cites PTA's real MBVS program for *why the data type matters*, not for a tier value. Industry-pack
+elevations follow the same precedent as the original `MRN`→healthcare and `MOBILE_PK`→telecom elevations:
+`PATIENT_RECORD`/`PRESCRIPTION_LAB_RESULT`→`restricted` in `healthcare.yaml`, `CDR`→`restricted` in
+`telecom.yaml`, `TRANSACTION_RECORD`→`restricted` in `banking.yaml`, `COURT_RECORD`→`restricted` in
+`government.yaml` - each pack's own inline YAML comments carry the specific reasoning.
+
 ## Connectors (`engine/connectors/`)
 
 Connectors turn a source into something `detect_all` can run on; they contain no detection logic

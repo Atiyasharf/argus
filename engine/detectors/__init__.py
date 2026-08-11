@@ -1,9 +1,45 @@
 from typing import List
 
-from . import cnic, iban_pk, mobile, mrn, ntn, passport
+from . import (
+    api_key,
+    biometric,
+    cnic,
+    credit_card,
+    dob,
+    email,
+    gps_coordinates,
+    iban_pk,
+    identity_combo,
+    ip_address,
+    mentions,
+    mobile,
+    mrn,
+    ntn,
+    passport,
+    password,
+    vehicle_registration,
+)
 from .base import Confidence, Match
 
-DETECTORS = [cnic, iban_pk, ntn, mobile, mrn, passport]
+DETECTORS = [
+    cnic,
+    iban_pk,
+    ntn,
+    mobile,
+    mrn,
+    passport,
+    dob,
+    identity_combo,
+    biometric,
+    credit_card,
+    email,
+    ip_address,
+    gps_coordinates,
+    api_key,
+    password,
+    vehicle_registration,
+    mentions,
+]
 
 _CONFIDENCE_RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
 
