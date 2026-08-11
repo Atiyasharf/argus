@@ -48,3 +48,37 @@ def test_far_apart_fields_are_not_paired():
 
 def test_no_match_in_unrelated_text():
     assert identity_combo.detect("Nothing sensitive here.") == []
+
+
+def test_combined_label_matches_directly_at_high_confidence():
+    text = "Full Name + Address: Test User 1, House 1, Street 2, Sector G-2, Islamabad"
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].metadata["kind"] == "combined_label"
+    assert matches[0].confidence == Confidence.HIGH
+    assert "Islamabad" in matches[0].text
+
+
+def test_combined_label_does_not_also_trigger_separate_pairing():
+    # "Address:" is a literal substring of "Full Name + Address:" - without
+    # excluding it, the separate-labels pairing logic could independently
+    # (mis)match that embedded "Address:" against some unrelated "Name:"
+    # label elsewhere in the same record, producing a bogus second match
+    # spanning everything in between the two.
+    text = (
+        "Full Name: Test User 1  Date of Birth: 1971-02-02  "
+        "Full Name + Address: Test User 1, House 1, Islamabad"
+    )
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].metadata["kind"] == "combined_label"
+
+
+def test_double_space_separated_value_is_not_truncated():
+    # Regression: an intermediate version of the shared field-boundary regex
+    # stopped the address capture one word early on double-space-separated
+    # (synthesized tabular) text, dropping the last word of the value.
+    text = "Full Name + Address: Test User 1, House 1, Street 2, Sector G-2, Islamabad  Biometric Data Type: x"
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text.endswith("Islamabad")

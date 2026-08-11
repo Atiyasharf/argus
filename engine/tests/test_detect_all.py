@@ -116,3 +116,79 @@ def test_not_outclassed_by_same_detector():
 
 def test_no_match_in_unrelated_text():
     assert detect_all("Nothing sensitive here.") == []
+
+
+# ------------------------------------------ Tabular column-header synthesis
+#
+# Real reported bug: a wide tab-separated table ("Record ID  Full Name  Date
+# of Birth  CNIC  ...") has its column headers on row 1 and each row's actual
+# values far away from them, textually - too far for DOB/NAME_ADDRESS_COMBO/
+# BIOMETRIC_DATA's label-adjacency requirement to ever see the label next to
+# the value. detect_all() resynthesizes each row as "Header: value  Header2:
+# value2  ..." and re-runs only the label-anchored detectors against that, so
+# these still match tabular input without requiring every detector to know
+# about table structure.
+
+
+def _tab_table(*rows: str) -> str:
+    return "\n".join(rows)
+
+
+def test_dob_matches_via_column_header_synthesis():
+    text = _tab_table(
+        "Record ID\tFull Name\tDate of Birth\tCNIC",
+        "1\tTest User 1\t1971-02-02\t30001-1000001-2",
+    )
+    matches = detect_all(text)
+    dob_matches = [m for m in matches if m.detector == "DOB"]
+    assert len(dob_matches) == 1
+    assert dob_matches[0].text == "1971-02-02"
+    # The format-based detector on the same row is completely unaffected.
+    assert any(m.detector == "CNIC" for m in matches)
+
+
+def test_name_address_combo_matches_via_combined_column_header():
+    text = _tab_table(
+        "Record ID\tFull Name + Address\tCNIC",
+        "1\tTest User 1, House 1, Street 2, Islamabad\t30001-1000001-2",
+    )
+    matches = detect_all(text)
+    combo_matches = [m for m in matches if m.detector == "NAME_ADDRESS_COMBO"]
+    assert len(combo_matches) == 1
+    assert "Islamabad" in combo_matches[0].text
+
+
+def test_biometric_data_matches_via_labeled_column_even_without_nadra_context():
+    text = _tab_table(
+        "Record ID\tBiometric Data Type",
+        "1\tFictional biometric template",
+    )
+    matches = detect_all(text)
+    biometric_matches = [m for m in matches if m.detector == "BIOMETRIC_DATA"]
+    assert any(m.text == "Fictional biometric template" for m in biometric_matches)
+
+
+def test_format_based_detectors_are_not_duplicated_by_synthesis():
+    # CNIC etc. already match on the real text with no label needed - the
+    # synthesized pass only covers label-anchored detectors, so re-running
+    # detect_all on tabular input must not produce a second CNIC match.
+    text = _tab_table(
+        "Record ID\tCNIC",
+        "1\t30001-1000001-2",
+    )
+    matches = detect_all(text)
+    cnic_matches = [m for m in matches if m.detector == "CNIC"]
+    assert len(cnic_matches) == 1
+
+
+def test_non_tabular_text_is_unaffected_by_synthesis():
+    text = "Just a normal paragraph of text, not a table at all."
+    assert detect_all(text) == []
+
+
+def test_inconsistent_row_lengths_do_not_synthesize():
+    # A header row followed by a data row with a different cell count isn't
+    # a real table by this heuristic - bail out rather than guess wrong.
+    text = "Header1\tHeader2\tHeader3\nonly\ttwo"
+    matches = detect_all(text)
+    assert matches == []

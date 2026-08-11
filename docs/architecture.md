@@ -217,6 +217,72 @@ elevations follow the same precedent as the original `MRN`→healthcare and `MOB
 `telecom.yaml`, `TRANSACTION_RECORD`→`restricted` in `banking.yaml`, `COURT_RECORD`→`restricted` in
 `government.yaml` - each pack's own inline YAML comments carry the specific reasoning.
 
+### Tabular column-header synthesis, and two bugs found scanning a real table (2026-08-11)
+
+**The gap.** `DOB`, `NAME_ADDRESS_COMBO`, and `BIOMETRIC_DATA`'s labeled-field path all require the label
+immediately next to the value. That works for a form ("DOB: 15-08-1990") but not for a genuinely tabular
+record: a wide table's column headers sit on row 1, and each row's actual values are textually far from
+them - often hundreds of characters, once every other column in between is accounted for. Reported by the
+user scanning a real 12-column table (`Record ID`, `Full Name`, `Date of Birth`, `CNIC`, ..., `Full Name +
+Address`, `Biometric Data Type`, `Biometric Test Value`): every format-based detector worked (`CNIC`,
+`NTN`, `PASSPORT`, `IBAN_PK`, `MOBILE_PK`, `EMAIL`), but the three label-anchored ones found nothing.
+
+**The fix, `_synthesize_column_labeled_rows` (`engine/detectors/__init__.py`).** Not a connector change -
+connectors already flatten every source to one text blob uniformly, and no detector should need to know
+which connector produced its input. Instead, `detect_all` looks at the text itself: if the first line
+splits into 2+ tab-separated (or, failing that, comma-separated) cells, and every following non-blank line
+splits into exactly the same cell count, it resynthesizes each data row as `"Header1: value1  Header2:
+value2  ..."` - exactly the label-adjacent shape the label-anchored detectors already understand - and
+re-runs *only* those detectors (`DOB`, `MRN`, `PASSWORD`, `NAME_ADDRESS_COMBO`, `BIOMETRIC_DATA`'s labeled
+path, and `mentions.py`'s Bucket C) against it. Format-based detectors are deliberately not re-run there;
+they already matched on the real text and re-running them would just duplicate. Synthesized matches are
+offset past the real text's own length so they can never spatially collide with (or get pulled into the
+containment-suppression of) anything found on the real text - and if a small table's header already sat
+close enough to its value for the real-text pass to catch it directly, the synthesized duplicate (same
+detector, same matched text) is filtered out rather than shown twice.
+
+Two more real bugs surfaced building and testing this against the user's actual table, both fixed the same
+day:
+
+- **A single combined label wasn't recognized at all.** The user's real column was `Full Name + Address`,
+  one field, not separate `Name:`/`Address:` labels - `identity_combo.py` only understood the latter. Added
+  a direct `_COMBINED_LABEL` pattern (`Name and/&/+/​ Address:`) that matches straight to a High-confidence
+  result (the combined label itself already declares what it is, stronger signal than the pairing
+  heuristic). This surfaced a second issue: `"Address:"` is a literal, valid substring of `"Full Name +
+  Address:"`, so the separate-label pairing logic could independently match that embedded `"Address:"`
+  against some unrelated real `"Name:"` label elsewhere in the same record - producing a bogus extra match
+  spanning everything in between the two. Fixed by excluding anything inside an already-matched combined
+  label's span from the separate-label pairing pass entirely.
+- **The shared "where does this value end" boundary went through three iterations, twice** *because of*
+  fixing bugs the iteration before it introduced - all three real, not hypothetical, all now consolidated
+  into one constant (`NEXT_LABELED_FIELD_BOUNDARY` in `engine/detectors/base.py`) shared by
+  `identity_combo.py`, `biometric.py`'s labeled path, and `mentions.py`'s Bucket C:
+  - v1 only recognized a single capitalized word directly before a colon (`"Address:"`, `"Card:"`). Real
+    labels are routinely multi-word (`"Date of Birth:"`, `"Biometric Test Value:"`) and weren't recognized
+    as a boundary at all - the capture ran straight through them into whatever field came next. This is
+    what let a `NAME_ADDRESS_COMBO` match on a real single-line record swallow an unrelated `CREDIT_CARD`
+    value, silently suppressing the real credit-card match underneath it via containment suppression.
+  - v2 fixed that by accepting any short letters-and-spaces phrase ending in a colon after any amount of
+    whitespace - but over-corrected: on the synthesized tabular text, ordinary VALUE words immediately
+    before a real next label (`"... template  Biometric Test Value: ..."`) looked just as label-shaped as
+    the real label, truncating the capture one word early (`"Fictional biometric"` instead of `"Fictional
+    biometric template"`).
+  - v3 (current) only trusts a **single bare word** directly against a colon after a **comma** (the natural
+    same-line separator - `"Card:"`, `"Email:"`), and only trusts a **multi-word** phrase after **2+
+    consecutive whitespace characters** - not a single bare space, which is how ordinary words *within* one
+    value are separated, but *is* exactly the separator the column-header synthesis itself inserts between
+    fields. A comma-based multi-word allowance hit the same over-correction as v2 through a different path:
+    the last comma-separated word or two of a genuine address value (`"Street 2, Islamabad  CNIC:"`) looked
+    exactly like a short label. Restricting multi-word recognition to the double-space case - which
+    essentially never occurs naturally inside a value - closes that without reopening v1's swallowing bug.
+
+Verified against a live reconstruction of the user's actual reported table (4 rows, 12 columns) through the
+running containers: every column - `CNIC`/`NTN`/`PASSPORT`/`IBAN_PK`/`MOBILE_PK`/`EMAIL` (format-based,
+unaffected throughout) and `DOB`/`NAME_ADDRESS_COMBO`/`BIOMETRIC_DATA` (label-anchored, now synthesized) -
+recovers correctly and completely, with no truncation and no duplicate or swallowed matches. Covered by
+`engine/tests/test_detect_all.py`'s tabular-synthesis tests, plus dedicated regression tests in
+`test_identity_combo.py` and `test_biometric.py` for the combined-label and truncation bugs specifically.
+
 ## Connectors (`engine/connectors/`)
 
 Connectors turn a source into something `detect_all` can run on; they contain no detection logic

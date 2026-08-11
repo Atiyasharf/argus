@@ -24,3 +24,22 @@ def test_biometric_keyword_without_context_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert biometric.detect("Nothing sensitive here.") == []
+
+
+def test_labeled_field_matches_without_nadra_context():
+    # The label itself is strong signal, independent of the NADRA/SIM
+    # keyword-mention path - a record/spreadsheet cell can state "Biometric
+    # Data Type: ..." with no other context words nearby at all.
+    matches = biometric.detect("Biometric Data Type: Fictional biometric template")
+    assert len(matches) == 1
+    assert matches[0].text == "Fictional biometric template"
+    assert matches[0].confidence == Confidence.HIGH
+    assert matches[0].metadata["kind"] == "labeled-field"
+
+
+def test_labeled_field_value_not_truncated_before_next_field():
+    text = "Biometric Data Type: Fictional biometric template  Biometric Test Value: BIOMETRIC-TEST-0001"
+    matches = biometric.detect(text)
+    label_matches = [m for m in matches if m.metadata.get("kind") == "labeled-field"]
+    assert any(m.text == "Fictional biometric template" for m in label_matches)
+    assert any(m.text == "BIOMETRIC-TEST-0001" for m in label_matches)

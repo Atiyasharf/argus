@@ -1,7 +1,7 @@
 import re
 from typing import List
 
-from .base import Confidence, Match, has_nearby_keyword
+from .base import NEXT_LABELED_FIELD_BOUNDARY, Confidence, Match, has_nearby_keyword
 
 NAME = "BIOMETRIC_DATA"
 
@@ -54,6 +54,18 @@ _CONTEXT_KEYWORDS = [
     "mbvs",
 ]
 
+# An explicit field label ("Biometric Data Type: ...") is its own strong
+# signal, independent of the NADRA/SIM keyword-mention path above - the same
+# reasoning as MRN's fuller labels self-satisfying High confidence. This is
+# what a record/spreadsheet actually storing biometric data (a template ID,
+# a capture type, ...) looks like, as opposed to prose merely *mentioning*
+# that biometric data exists somewhere.
+_LABEL_PATTERN = re.compile(
+    rf"\bBiometric\s+(?:Data(?:\s+Type)?|Type|Information|Info|Test\s+Value)\s*[:\-]\s*"
+    rf"(\S[^\n\r]{{0,79}}?){NEXT_LABELED_FIELD_BOUNDARY}",
+    re.IGNORECASE,
+)
+
 
 def detect(text: str) -> List[Match]:
     matches = []
@@ -68,6 +80,21 @@ def detect(text: str) -> List[Match]:
                 end=m.end(),
                 confidence=Confidence.MEDIUM,
                 metadata={"kind": "keyword-mention"},
+            )
+        )
+
+    for m in _LABEL_PATTERN.finditer(text):
+        value = m.group(1).strip()
+        if not value or value.lower() in {"n/a", "na", "none", "unknown"}:
+            continue
+        matches.append(
+            Match(
+                detector=NAME,
+                text=value,
+                start=m.start(1),
+                end=m.end(1),
+                confidence=Confidence.HIGH,
+                metadata={"kind": "labeled-field"},
             )
         )
     return matches

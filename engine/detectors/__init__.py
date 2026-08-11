@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 
 from . import (
     api_key,
@@ -41,7 +41,71 @@ DETECTORS = [
     mentions,
 ]
 
+# Detectors with a label-anchored matching path (DOB, MRN, PASSWORD,
+# NAME_ADDRESS_COMBO always; BIOMETRIC_DATA has a labeled-field path
+# *alongside* its keyword-mention one - see each module's own comment for
+# why). Every other detector either has an independent format (CNIC,
+# IBAN_PK, ...) or matches phrases anywhere (mentions.py's Bucket B) -
+# neither needs the column-header synthesis below, and re-running them
+# against it would just duplicate matches already found in the real text.
+_LABEL_ANCHORED_MODULES = [dob, mrn, password, identity_combo, biometric]
+
 _CONFIDENCE_RANK = {Confidence.LOW: 0, Confidence.MEDIUM: 1, Confidence.HIGH: 2}
+
+# A spreadsheet/table row's *value* cell is rarely textually near its own
+# *column header* - the header is on row 1, the value is on some later row,
+# often hundreds of characters away once every other column in between is
+# accounted for. Every label-anchored detector above requires the label
+# immediately next to the value, so on genuinely tabular input (a real,
+# reported case: a wide table with "Date of Birth"/"Full Name + Address"/
+# "Biometric Data Type" columns) they silently found nothing, even though
+# the data was right there. This doesn't extract structure from the file
+# itself (connectors already flatten everything to one text blob, uniformly,
+# before any detector ever runs) - it's a text-level heuristic: if the first
+# line of the text splits into 2+ tab-separated (or, failing that, comma-
+# separated) cells, and every following non-blank line splits into exactly
+# the same number of cells, treat the first line as column headers and
+# resynthesize each data row as "Header1: value1  Header2: value2  ..." -
+# exactly the label-adjacent shape these detectors already understand.
+_TABLE_DELIMITERS = ("\t", ",")
+
+
+def _synthesize_column_labeled_rows(text: str) -> Optional[str]:
+    lines = [line for line in text.split("\n") if line.strip()]
+    if len(lines) < 2:
+        return None
+
+    for delimiter in _TABLE_DELIMITERS:
+        headers = [cell.strip() for cell in lines[0].split(delimiter)]
+        if len(headers) < 2 or not all(headers):
+            continue
+
+        rows = []
+        consistent = True
+        for line in lines[1:]:
+            cells = line.split(delimiter)
+            if len(cells) != len(headers):
+                consistent = False
+                break
+            pairs = [f"{h}: {v.strip()}" for h, v in zip(headers, cells) if v.strip()]
+            if pairs:
+                rows.append("  ".join(pairs))
+
+        if consistent and rows:
+            return "\n".join(rows)
+
+    return None
+
+
+def _shift(match: Match, offset: int) -> Match:
+    return Match(
+        detector=match.detector,
+        text=match.text,
+        start=match.start + offset,
+        end=match.end + offset,
+        confidence=match.confidence,
+        metadata=match.metadata,
+    )
 
 
 def _is_outclassed(match: Match, others: List[Match]) -> bool:
@@ -81,6 +145,29 @@ def detect_all(text: str) -> List[Match]:
     matches: List[Match] = []
     for module in DETECTORS:
         matches.extend(module.detect(text))
+
+    synthesized = _synthesize_column_labeled_rows(text)
+    if synthesized is not None:
+        # Offset past the real text's own length so these synthetic matches
+        # can never spatially overlap with (and so never interact with the
+        # containment-suppression of) anything found in the pass above.
+        offset = len(text) + 2
+        # A small table's header can sometimes already sit close enough to
+        # its own value for a label-anchored detector to match it directly
+        # on the real (unsynthesized) text too - the synthesized pass would
+        # then just be re-finding the identical value a second time. Skip
+        # adding a synthesized match whose (detector, text) is already
+        # present from the real-text pass, rather than showing the same
+        # finding twice.
+        already_found = {(m.detector, m.text) for m in matches}
+        synthesized_matches: List[Match] = []
+        for module in _LABEL_ANCHORED_MODULES:
+            synthesized_matches.extend(module.detect(synthesized))
+        synthesized_matches.extend(mentions.detect_special_category_labels(synthesized))
+        for m in synthesized_matches:
+            if (m.detector, m.text) in already_found:
+                continue
+            matches.append(_shift(m, offset))
 
     kept = [m for m in matches if not _is_outclassed(m, matches)]
     return sorted(kept, key=lambda m: m.start)

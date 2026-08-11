@@ -1,7 +1,7 @@
 import re
 from typing import Dict, List, Sequence
 
-from .base import Confidence, Match
+from .base import NEXT_LABELED_FIELD_BOUNDARY, Confidence, Match
 
 # ============================================================================
 # READ THIS BEFORE ADDING TO OR RELYING ON ANYTHING IN THIS FILE
@@ -141,16 +141,18 @@ _CONTENT_PATTERNS = {
     for name, phrases in _CONTENT_CATEGORIES.items()
 }
 _LABEL_PATTERNS = {
-    name: re.compile(rf"\b(?:{label})\s*[:\-]\s*(\S[^\n\r]{{0,49}})", re.IGNORECASE)
+    name: re.compile(
+        rf"\b(?:{label})\s*[:\-]\s*(\S[^\n\r]{{0,49}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
+    )
     for name, label in _SPECIAL_CATEGORY_LABELS.items()
 }
 
 _BLANK_VALUES = {"n/a", "na", "none", "unknown", "-", "prefer not to say"}
 
 
-def detect(text: str) -> List[Match]:
+def detect_content_categories(text: str) -> List[Match]:
+    """Bucket B only - see the module comment above."""
     matches: List[Match] = []
-
     for name, pattern in _CONTENT_PATTERNS.items():
         for m in pattern.finditer(text):
             matches.append(
@@ -163,7 +165,17 @@ def detect(text: str) -> List[Match]:
                     metadata={"kind": "keyword-mention"},
                 )
             )
+    return matches
 
+
+def detect_special_category_labels(text: str) -> List[Match]:
+    """Bucket C only - see the module comment above. Exposed separately (not
+    just inlined into `detect`) so `engine/detectors/__init__.py` can re-run
+    *only* this label-anchored half against synthesized column-header text
+    for tabular input - re-running Bucket B's phrase-anywhere matching there
+    too would risk duplicate low-confidence mentions for no benefit, since it
+    was never label-dependent in the first place."""
+    matches: List[Match] = []
     for name, pattern in _LABEL_PATTERNS.items():
         for m in pattern.finditer(text):
             value = m.group(1).strip()
@@ -179,5 +191,8 @@ def detect(text: str) -> List[Match]:
                     metadata={"kind": "labeled-field"},
                 )
             )
-
     return matches
+
+
+def detect(text: str) -> List[Match]:
+    return detect_content_categories(text) + detect_special_category_labels(text)

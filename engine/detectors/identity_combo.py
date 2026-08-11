@@ -1,7 +1,7 @@
 import re
 from typing import List
 
-from .base import Confidence, Match
+from .base import NEXT_LABELED_FIELD_BOUNDARY, Confidence, Match
 
 NAME = "NAME_ADDRESS_COMBO"
 
@@ -27,9 +27,25 @@ NAME = "NAME_ADDRESS_COMBO"
 # "Label:"-looking token, not just end-of-line, fixes that without losing
 # genuine multi-word address/name text (a plain comma inside an address like
 # "House 1, Lahore" isn't itself a label and doesn't stop the capture).
-_NEXT_FIELD_BOUNDARY = r"(?=\s*(?:,\s*)?[A-Z][A-Za-z]{2,24}\s*:|[\n\r]|$)"
-_NAME_LABEL = re.compile(rf"\b(?:Full\s+Name|Name)\s*[:\-]\s*(\S[^\n\r]{{0,79}}?){_NEXT_FIELD_BOUNDARY}", re.IGNORECASE)
-_ADDRESS_LABEL = re.compile(rf"\bAddress\s*[:\-]\s*(\S[^\n\r]{{0,119}}?){_NEXT_FIELD_BOUNDARY}", re.IGNORECASE)
+_NAME_LABEL = re.compile(
+    rf"\b(?:Full\s+Name|Name)\s*[:\-]\s*(\S[^\n\r]{{0,79}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
+)
+_ADDRESS_LABEL = re.compile(
+    rf"\bAddress\s*[:\-]\s*(\S[^\n\r]{{0,119}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
+)
+
+# A single combined label - real forms/exports routinely have one column or
+# field for both together (e.g. a "Full Name + Address" spreadsheet column
+# holding "Test User 1, House 1, Street 2, Islamabad" as one comma-separated
+# value, with no separate "Name:"/"Address:" labels inside the cell at all).
+# The combined label itself already declares "this is a name+address combo"
+# - stronger signal than the separate-labels pairing heuristic below, so
+# this reaches High confidence directly rather than depending on
+# _looks_like_a_name.
+_COMBINED_LABEL = re.compile(
+    rf"\b(?:Full\s+)?Name\s*(?:and|/|&|\+)\s*Address\s*[:\-]\s*(\S[^\n\r]{{0,159}}?){NEXT_LABELED_FIELD_BOUNDARY}",
+    re.IGNORECASE,
+)
 
 # How close a Name field and an Address field need to be to count as "the
 # same record" - wide enough to cover a name on one line and an address a
@@ -52,12 +68,36 @@ def _looks_like_a_name(value: str) -> bool:
 
 
 def detect(text: str) -> List[Match]:
-    name_matches = list(_NAME_LABEL.finditer(text))
-    address_matches = list(_ADDRESS_LABEL.finditer(text))
-    if not name_matches or not address_matches:
-        return []
+    matches: List[Match] = []
 
-    matches = []
+    combined_spans = []
+    for m in _COMBINED_LABEL.finditer(text):
+        combined_spans.append((m.start(), m.end()))
+        matches.append(
+            Match(
+                detector=NAME,
+                text=text[m.start() : m.end()],
+                start=m.start(),
+                end=m.end(),
+                confidence=Confidence.HIGH,
+                metadata={"kind": "combined_label"},
+            )
+        )
+
+    # Both label patterns are bare word-boundary matches with no lookbehind,
+    # so "Address:" inside "Full Name + Address:" is itself a valid substring
+    # match for _ADDRESS_LABEL (and "Name" alone would be for _NAME_LABEL, if
+    # a combined label didn't require a colon directly after it). Excluding
+    # anything already inside a combined-label span stops a bogus extra pair
+    # forming between that embedded "Address:" and an unrelated real "Name:"
+    # label elsewhere in the same record - which, unfiltered, produced a
+    # match spanning everything in between the two, swallowing whatever
+    # other fields happened to sit between them.
+    name_matches = [m for m in _NAME_LABEL.finditer(text) if not any(s <= m.start() < e for s, e in combined_spans)]
+    address_matches = [m for m in _ADDRESS_LABEL.finditer(text) if not any(s <= m.start() < e for s, e in combined_spans)]
+    if not name_matches or not address_matches:
+        return matches
+
     paired_addresses = set()
     for name_m in name_matches:
         best = None
