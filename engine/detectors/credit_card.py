@@ -5,11 +5,25 @@ from .base import Confidence, Match, has_nearby_keyword
 
 NAME = "CREDIT_CARD"
 
-# 13-19 digits (the real range across issuers - 13 for some old Visa cards,
-# 15 for Amex, 16 for most, up to 19 for some), with an optional single space
-# or dash allowed between any two digits so both the printed-grouping form
-# ("4111 1111 1111 1111") and the compact form match the same pattern.
-PATTERN = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
+# Real card numbers only ever appear in one of three shapes: fully compact
+# (no separators), grouped in 4s ("4111 1111 1111 1111"), or Amex's 4-6-5
+# grouping ("3782 822463 10005"). An earlier version allowed an optional
+# space/dash between *every single digit*, which was meant to cover the
+# grouped forms but actually matched far more than that: in a tab/space-
+# separated table export, it happily bridged straight across unrelated
+# columns whenever the combined digit/dash/space count landed in the 13-19
+# range - e.g. a Record ID + a DOB + the start of a CNIC on the same row
+# ("1 1971-02-02 30001") got read as one fake 14-digit card number, and
+# separately, a CNIC's tail bridged into the next column's NTN the same way.
+# Real reported case: caught by the user, not in testing. Restricting to
+# these three realistic shapes fixes it - a table row would need four table
+# columns of exactly 4 digits each, consecutively, to still coincidentally
+# match, which is far rarer than "any two numeric-ish table cells sit next
+# to each other."
+_COMPACT = r"\d{13,19}"
+_GROUPED_4S = r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,7}"
+_AMEX = r"\d{4}[ -]\d{6}[ -]\d{5}"
+PATTERN = re.compile(rf"\b(?:{_GROUPED_4S}|{_AMEX}|{_COMPACT})\b")
 
 CONTEXT_KEYWORDS = ["card number", "credit card", "debit card", "cvv", "expiry", "visa", "mastercard", "amex"]
 

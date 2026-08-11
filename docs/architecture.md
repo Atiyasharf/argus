@@ -134,13 +134,28 @@ architecture only really fits one of them well:
   | `DOB` | Multiple date shapes (`DD-MM-YYYY`/`DD/MM/YYYY`/`DD.MM.YYYY`, ISO `YYYY-MM-DD`, `DD Month YYYY`, `Month DD, YYYY`) | Real calendar-date validity + a plausible human-lifespan year (1900–current year). **Requires an explicit label** (`DOB`, `Date of Birth`, `Born`, `تاریخ پیدائش`, ...) to match at all - same reasoning as `MRN`: a bare date is indistinguishable from an issue date, expiry date, or any other date by shape alone. |
   | `NAME_ADDRESS_COMBO` | N/A - see below | N/A |
   | `BIOMETRIC_DATA` | N/A - see below | N/A |
-  | `CREDIT_CARD` | 13-19 digits, optional single space/dash between digits | Real Luhn checksum (ISO/IEC 7812) |
+  | `CREDIT_CARD` | Compact 13-19 digits, grouped-in-4s (`4111 1111 1111 1111`), or Amex's 4-6-5 grouping (`3782 822463 10005`) - fixed 2026-08-11, see below | Real Luhn checksum (ISO/IEC 7812) |
   | `EMAIL` | Standard local-part@domain shape | N/A - the format itself is the signal |
   | `IP_ADDRESS` | IPv4 (octet-range-validated) or full-form IPv6 (no `::` compression) | Private/loopback/link-local/reserved ranges detected and capped at `low` - identifies a position on an internal network, not a specific person, weaker signal than a public address |
   | `GPS_COORDINATES` | Decimal-degree `lat, long` pair | Range-validated (±90/±180); `(0, 0)` ("Null Island", a common placeholder default) capped at `low` |
   | `API_KEY` | Known provider prefixes (AWS `AKIA`/`ASIA`, GitHub `ghp_`/`gho_`, Google `AIza`, Stripe `sk_live_`, Slack `xox[baprs]-`, generic `sk-`) reach `high` directly (prefix + length is close to self-validating); a labeled-but-unrecognized secret (`api_key: <opaque value>`) reaches `medium` only |
   | `PASSWORD` | Label (`Password`/`Pwd`/`Passwd`/`Pass(code)`/`PIN`) + value | Placeholder values (`N/A`, `********`, `changeme`, ...) and degenerate repeats capped at `low` |
   | `VEHICLE_REGISTRATION` | 2-3 letters + up to 4 digits (e.g. `LEA-1234`) | **Requires a nearby vehicle-related keyword** - the shape alone is far too generic (matches countless invoice/reference numbers) to mean anything without context, same reasoning as `MRN`. Deliberately does *not* exclude I/O/U the way an embossed plate's own random serial does - that's a manufacturing-confusion rule, not a text-matching one, and excluding them would cost real matches on common informal city codes like `KHI` (Karachi). |
+
+  **`CREDIT_CARD` regression fixed same day (2026-08-11).** The first version allowed an optional
+  space/dash between *every single digit*, meant to accept the grouped print form
+  (`4111 1111 1111 1111`) - but that also matched far more than card numbers: in a tab/space-separated
+  table export, it happily bridged straight across completely unrelated columns whenever the combined
+  digit/dash/space count between them landed in the 13-19 range. Real reported case, caught by the user
+  scanning a wide table: a `Record ID` + a `Date of Birth` + the start of a `CNIC` on the same row
+  (`1  1971-02-02  30001...`) read as one fake 14-digit card number, and separately, a `CNIC`'s tail
+  bridged into the next column's `NTN` the same way - `CREDIT_CARD` entries appearing where nothing
+  card-shaped actually existed. Fixed by restricting the pattern to the three shapes a real card number
+  actually appears in (compact, grouped-in-4s, or Amex's 4-6-5 grouping) instead of "any digit with an
+  optional separator anywhere" - a table row now needs several *consecutive* exactly-4-digit columns to
+  still coincidentally match, far rarer than any two numeric-looking cells sitting next to each other.
+  Covered by `test_does_not_bridge_across_unrelated_table_columns` and
+  `test_does_not_bridge_across_cnic_tail_and_ntn` in `engine/tests/test_credit_card.py`.
 
   A **Voter ID detector was deliberately not built**, despite being requested: Pakistan has no separate
   voter ID number. The Election Commission of Pakistan registers voters directly against their

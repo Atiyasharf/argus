@@ -33,3 +33,19 @@ def test_too_short_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert credit_card.detect("Nothing sensitive here.") == []
+
+
+def test_does_not_bridge_across_unrelated_table_columns():
+    # Real reported bug: the first version of this pattern allowed an
+    # optional space/dash between *every* digit, meant to cover grouped card
+    # numbers ("4111 1111 1111 1111") but actually matching far more than
+    # that - in a tab-separated table row, it bridged straight across
+    # unrelated columns (a Record ID + a DOB + the start of a CNIC) whenever
+    # the combined digit/dash/space count landed in the 13-19 range.
+    text = "1\t1971-02-02\t30001-1000001-2\t1000001-1\tPA0000001"
+    assert credit_card.detect(text) == []
+
+
+def test_does_not_bridge_across_cnic_tail_and_ntn():
+    text = "30001-1000001-2\t1000001-1"
+    assert credit_card.detect(text) == []
