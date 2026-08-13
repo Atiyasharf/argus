@@ -8,9 +8,10 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from api import history, jobs
+from api import custom_patterns, history, jobs
 from api.auth import require_api_key
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
+from api.custom_patterns import InvalidCustomPattern
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
@@ -146,8 +147,39 @@ class ScanHistoryListResponse(BaseModel):
     scans: List[ScanHistorySummary]
 
 
-def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
-    tiers = classify_matches(matches, policy=policy)
+class CustomPatternRequest(BaseModel):
+    name: str
+    pattern: str
+    tier: str
+
+
+class CustomPatternUpdateRequest(BaseModel):
+    # All optional - PATCH /patterns/{id} only changes whatever fields are
+    # actually present, same "partial update" contract as
+    # custom_patterns.update_pattern.
+    name: Optional[str] = None
+    pattern: Optional[str] = None
+    tier: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+class CustomPatternResponse(BaseModel):
+    id: str
+    name: str
+    pattern: str
+    tier: str
+    enabled: bool
+    created_at: str
+
+
+class CustomPatternListResponse(BaseModel):
+    patterns: List[CustomPatternResponse]
+
+
+def _classify(
+    matches: Sequence[Match], policy: str = "default", custom_tiers: Optional[Dict[str, Tier]] = None
+) -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches, policy=policy, custom_tiers=custom_tiers)
     return tiers, overall_tier(tiers)
 
 
@@ -186,8 +218,9 @@ def health() -> dict:
 @app.post("/scan", response_model=ScanResponse, dependencies=[Depends(require_api_key)])
 async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     _validate_policy(policy)
-    matches = detect_all(request.text)
-    tiers, overall = _classify(matches, policy)
+    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    matches = detect_all(request.text, custom_patterns=custom_defs)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
     await history.record_scan(scan_id, "text", "sync", policy, overall.value, match_dicts, source={})
@@ -208,8 +241,9 @@ async def scan_file(file: UploadFile = File(...), policy: str = "default") -> Fi
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    matches = detect_all(text)
-    tiers, overall = _classify(matches, policy)
+    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    matches = detect_all(text, custom_patterns=custom_defs)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -260,8 +294,9 @@ async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResp
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    matches = detect_all(text)
-    tiers, overall = _classify(matches, policy)
+    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    matches = detect_all(text, custom_patterns=custom_defs)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -316,6 +351,8 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
         raise HTTPException(status_code=400, detail=str(exc))
     _validate_policy(policy)
 
+    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+
     try:
         conn = await asyncpg.connect(request.dsn)
     except Exception:
@@ -325,14 +362,14 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
 
     try:
         matches, rows_scanned, columns = await db_connector.scan_table(
-            conn, request.table, request.columns, request.limit
+            conn, request.table, request.columns, request.limit, custom_defs
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Scan failed: {exc}") from exc
     finally:
         await conn.close()
 
-    tiers, overall = _classify(matches, policy)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers, extra=lambda m: {"column": m.metadata["column"], "row": m.metadata["row"]})
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -512,3 +549,53 @@ async def delete_scan_history(scan_id: str) -> dict:
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No scan found with id {scan_id!r}")
     return {"deleted": True, "id": scan_id}
+
+
+@app.post("/patterns", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
+async def create_custom_pattern(request: CustomPatternRequest) -> CustomPatternResponse:
+    try:
+        row = await custom_patterns.create_pattern(request.name, request.pattern, request.tier)
+    except InvalidCustomPattern as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return CustomPatternResponse(**row)
+
+
+@app.get("/patterns", response_model=CustomPatternListResponse, dependencies=[Depends(require_api_key)])
+async def list_custom_patterns() -> CustomPatternListResponse:
+    rows = await custom_patterns.list_patterns()
+    return CustomPatternListResponse(patterns=[CustomPatternResponse(**row) for row in rows])
+
+
+@app.patch("/patterns/{pattern_id}", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
+async def update_custom_pattern(pattern_id: str, request: CustomPatternUpdateRequest) -> CustomPatternResponse:
+    try:
+        uuid.UUID(pattern_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid pattern id: {pattern_id!r}")
+
+    try:
+        row = await custom_patterns.update_pattern(
+            pattern_id,
+            name=request.name,
+            pattern=request.pattern,
+            tier=request.tier,
+            enabled=request.enabled,
+        )
+    except InvalidCustomPattern as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"No pattern found with id {pattern_id!r}")
+    return CustomPatternResponse(**row)
+
+
+@app.delete("/patterns/{pattern_id}", dependencies=[Depends(require_api_key)])
+async def delete_custom_pattern(pattern_id: str) -> dict:
+    try:
+        uuid.UUID(pattern_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid pattern id: {pattern_id!r}")
+
+    deleted = await custom_patterns.delete_pattern(pattern_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"No pattern found with id {pattern_id!r}")
+    return {"deleted": True, "id": pattern_id}

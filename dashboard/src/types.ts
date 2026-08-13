@@ -93,3 +93,18 @@ export interface JobSummary {
   /** Set only when this job came from POST /jobs/{id}/retry - the job it replayed. */
   retried_from?: string | null
 }
+
+/** A user-defined regex detector (engine/detectors/custom.py), stored
+ * server-side and applied to every future scan alongside the built-in
+ * detectors. `pattern` runs under RE2 (not JavaScript's regex engine, not
+ * Python's `re`) - guaranteed linear-time matching, but no lookahead/
+ * lookbehind or backreferences, since those are exactly what makes a regex
+ * vulnerable to catastrophic slowdown. */
+export interface CustomPattern {
+  id: string
+  name: string
+  pattern: string
+  tier: Sensitivity
+  enabled: boolean
+  created_at: string
+}

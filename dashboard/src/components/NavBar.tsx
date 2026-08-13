@@ -36,6 +36,9 @@ export default function NavBar() {
           <NavLink to="/scans" className={linkClass}>
             History
           </NavLink>
+          <NavLink to="/patterns" className={linkClass}>
+            Custom patterns
+          </NavLink>
         </nav>
         <label className="ml-auto flex items-center gap-1.5 text-xs text-[var(--ink-faint)]">
           API key

@@ -6,6 +6,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from . import file as file_connector
 from ..detectors import detect_all
 from ..detectors.base import Match
+from ..detectors.custom import CustomPatternDef
 
 DEFAULT_MAX_OBJECT_BYTES = 20 * 1024 * 1024  # avoid pulling huge objects into memory synchronously
 DEFAULT_MAX_OBJECTS = 500  # per prefix scan, before the caller has to page or narrow the prefix
@@ -102,6 +103,7 @@ def scan_prefix(
     endpoint_url: Optional[str] = None,
     region_name: Optional[str] = None,
     client=None,
+    custom_patterns: Optional[List[CustomPatternDef]] = None,
 ) -> Dict[str, Any]:
     """Scan every object under a prefix. A per-object failure (unsupported type, too
     large, unreadable) is skipped rather than aborting the whole scan - a single stray
@@ -124,7 +126,7 @@ def scan_prefix(
             continue
 
         scanned_keys.append(key)
-        for match in detect_all(text):
+        for match in detect_all(text, custom_patterns=custom_patterns):
             match.metadata = {**match.metadata, "key": key}
             matches.append(match)
 

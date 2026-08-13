@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import asyncpg
 from celery import Celery
 
-from api import history
+from api import custom_patterns, history
 from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
@@ -42,9 +42,18 @@ def _run_coro(coro: Any) -> Any:
     return _worker_loop.run_until_complete(coro)
 
 
-def _classify(matches: Sequence[Match], policy: str = "default") -> Tuple[List[Tier], Tier]:
-    tiers = classify_matches(matches, policy=policy)
+def _classify(
+    matches: Sequence[Match], policy: str = "default", custom_tiers: Optional[Dict[str, Tier]] = None
+) -> Tuple[List[Tier], Tier]:
+    tiers = classify_matches(matches, policy=policy, custom_tiers=custom_tiers)
     return tiers, overall_tier(tiers)
+
+
+def _load_custom_patterns():
+    """Sync wrapper for the async DB read - loaded fresh per task run (not
+    cached), same reasoning as the sync endpoints in api/main.py: a pattern
+    toggled off or deleted takes effect on the very next scan."""
+    return _run_coro(custom_patterns.load_active_patterns())
 
 
 def _match_dicts(matches: Sequence[Match], tiers: Sequence[Tier]) -> List[Dict[str, Any]]:
@@ -70,8 +79,9 @@ def scan_file_task(self, filename: str, content_b64: str, policy: str = "default
     except ValueError as exc:
         return {"scan_id": scan_id, "error": str(exc)}
 
-    matches = detect_all(text)
-    tiers, overall = _classify(matches, policy)
+    custom_defs, custom_tiers = _load_custom_patterns()
+    matches = detect_all(text, custom_patterns=custom_defs)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers)
     _run_coro(
         history.record_scan(
@@ -100,6 +110,8 @@ def scan_db_task(
         return {"scan_id": scan_id, "error": str(exc)}
 
     async def _run() -> Dict[str, Any]:
+        custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+
         try:
             conn = await asyncpg.connect(dsn)
         except Exception:
@@ -108,13 +120,15 @@ def scan_db_task(
             return {"scan_id": scan_id, "error": "Could not connect to the database with the given DSN."}
 
         try:
-            matches, rows_scanned, result_columns = await db_connector.scan_table(conn, table, columns, limit)
+            matches, rows_scanned, result_columns = await db_connector.scan_table(
+                conn, table, columns, limit, custom_defs
+            )
         except Exception as exc:
             return {"scan_id": scan_id, "error": f"Scan failed: {exc}"}
         finally:
             await conn.close()
 
-        tiers, overall = _classify(matches, policy)
+        tiers, overall = _classify(matches, policy, custom_tiers)
         match_dicts = _match_dicts(matches, tiers)
         await history.record_scan(
             scan_id,
@@ -146,8 +160,9 @@ def scan_s3_task(self, bucket: str, key: str, policy: str = "default") -> Dict[s
     except ValueError as exc:
         return {"scan_id": scan_id, "error": str(exc)}
 
-    matches = detect_all(text)
-    tiers, overall = _classify(matches, policy)
+    custom_defs, custom_tiers = _load_custom_patterns()
+    matches = detect_all(text, custom_patterns=custom_defs)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = _match_dicts(matches, tiers)
     _run_coro(
         history.record_scan(
@@ -169,15 +184,21 @@ def scan_s3_prefix_task(
     self, bucket: str, prefix: str, max_objects: int, policy: str = "default"
 ) -> Dict[str, Any]:
     scan_id = self.request.id
+    custom_defs, custom_tiers = _load_custom_patterns()
     try:
         result = s3_connector.scan_prefix(
-            bucket, prefix, max_objects=max_objects, endpoint_url=S3_ENDPOINT_URL, region_name=S3_REGION_NAME
+            bucket,
+            prefix,
+            max_objects=max_objects,
+            endpoint_url=S3_ENDPOINT_URL,
+            region_name=S3_REGION_NAME,
+            custom_patterns=custom_defs,
         )
     except ValueError as exc:
         return {"scan_id": scan_id, "error": str(exc)}
 
     matches = result["matches"]
-    tiers, overall = _classify(matches, policy)
+    tiers, overall = _classify(matches, policy, custom_tiers)
     match_dicts = [
         {
             "type": match.detector,

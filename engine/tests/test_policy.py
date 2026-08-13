@@ -109,3 +109,22 @@ def test_classify_matches_respects_selected_policy():
     mobile_match = _match("MOBILE_PK")
     assert classify_matches([mobile_match], policy="default") == [Tier.INTERNAL]
     assert classify_matches([mobile_match], policy="telecom") == [Tier.RESTRICTED]
+
+
+def test_custom_tier_overrides_a_detector_not_in_any_pack():
+    # A custom pattern's name is never in policies/*.yaml (it's per-
+    # installation, stored in the database) - without custom_tiers it would
+    # fail closed to Restricted; with it, the user's chosen tier applies,
+    # independent of which policy pack is selected.
+    match = _match("EMPLOYEE_ID")
+    assert classify_matches([match], policy="default") == [Tier.RESTRICTED]
+    assert classify_matches([match], policy="default", custom_tiers={"EMPLOYEE_ID": Tier.CONFIDENTIAL}) == [
+        Tier.CONFIDENTIAL
+    ]
+
+
+def test_custom_tier_does_not_affect_builtin_detectors():
+    cnic_match = _match("CNIC")
+    assert classify_matches([cnic_match], policy="default", custom_tiers={"EMPLOYEE_ID": Tier.PUBLIC}) == [
+        Tier.RESTRICTED
+    ]

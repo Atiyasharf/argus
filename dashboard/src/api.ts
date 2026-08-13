@@ -1,4 +1,12 @@
-import type { JobStatusResult, JobSummary, ScanHistoryDetail, ScanHistorySummary, ScanResult, ScanType } from './types'
+import type {
+  CustomPattern,
+  JobStatusResult,
+  JobSummary,
+  ScanHistoryDetail,
+  ScanHistorySummary,
+  ScanResult,
+  ScanType,
+} from './types'
 
 const BASE = '/api'
 
@@ -158,4 +166,31 @@ export function getScan(id: string): Promise<ScanHistoryDetail> {
 
 export function deleteScan(id: string): Promise<{ deleted: boolean; id: string }> {
   return request<{ deleted: boolean; id: string }>(`/scans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function listPatterns(): Promise<CustomPattern[]> {
+  return request<{ patterns: CustomPattern[] }>('/patterns').then((body) => body.patterns)
+}
+
+export function createPattern(name: string, pattern: string, tier: string): Promise<CustomPattern> {
+  return request<CustomPattern>('/patterns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, pattern, tier }),
+  })
+}
+
+export function updatePattern(
+  id: string,
+  updates: { name?: string; pattern?: string; tier?: string; enabled?: boolean },
+): Promise<CustomPattern> {
+  return request<CustomPattern>(`/patterns/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+}
+
+export function deletePattern(id: string): Promise<{ deleted: boolean; id: string }> {
+  return request<{ deleted: boolean; id: string }>(`/patterns/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }

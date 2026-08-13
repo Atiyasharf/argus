@@ -458,6 +458,10 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
 | `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
 | `DELETE /scans/{scan_id}` | — | Deletes one record on demand; `{"deleted": true, "id": ...}`; same 400/404 validation as `GET` |
+| `POST /patterns` | `{"name", "pattern", "tier"}` | Creates a custom detector — see [Custom patterns](#custom-patterns-enginedetectorscustompy) |
+| `GET /patterns` | — | Every custom pattern, enabled or not, newest first |
+| `PATCH /patterns/{pattern_id}` | `{"name"?, "pattern"?, "tier"?, "enabled"?}` (all optional) | Partial update — only fields present are changed; 400 on invalid name/regex/tier, 404 if not found |
+| `DELETE /patterns/{pattern_id}` | — | Deletes a pattern; `{"deleted": true, "id": ...}`; 404 if not found |
 
 Every scan response (`ScanResponse`, `FileScanResponse`, `DbScanResponse`, `S3ScanResponse`, and the
 `result` payload of `JobStatusResponse`) includes a top-level `scan_id`, `classification`, and a
@@ -473,6 +477,81 @@ doesn't exist) echoes the driver's message, since schema errors don't carry cred
 genuinely useful for debugging a typo'd table/column name. `POST /scan/s3` errors are never scrubbed this
 way, since boto3 exceptions don't carry the caller's credentials in the first place (those never left the
 server).
+
+## Custom patterns (`engine/detectors/custom.py`)
+
+Added 2026-08-12 at the user's request: a way to detect data specific to one organization (an internal
+employee ID format, an asset tag scheme, ...) without writing a new built-in detector and rebuilding the
+image. A custom pattern is just a name, a regex, and a sensitivity tier, created via `POST /patterns` and
+applied to **every scan from then on** — `detect_all()` takes an optional `custom_patterns` argument
+(`List[CustomPatternDef]`), loaded fresh from the database on every single scan call (`api/custom_patterns
+.load_active_patterns()`), so toggling a pattern off or deleting it takes effect on the very next scan, no
+restart needed.
+
+**Why RE2, not Python's stdlib `re`, for these specifically.** Every built-in detector's regex is
+developer-authored and reviewed before it ships - that trust doesn't extend to a pattern a user typed into
+a dashboard form. A pattern like `(a+)+$` run against certain input takes *exponential* time under a
+backtracking engine (stdlib `re`, and most other mainstream regex engines) - a real ReDoS vector, since
+this pattern would then run against every scan's text from then on. `google-re2` (Google's RE2, BSD-3,
+guarantees **linear-time matching by construction** - it physically cannot backtrack) closes this off
+entirely rather than mitigating it: verified directly, `(a+)+$` against 40 `"a"`s compiles and searches in
+effectively 0ms under RE2. The tradeoff, and it's a real one: RE2 doesn't support **lookahead/lookbehind
+or backreferences** - which is not a missing feature, it's specifically the set of constructs that make a
+regex engine backtrack in the first place, so excluding them is what makes the linear-time guarantee
+possible. `validate_pattern()` compiles every submitted pattern under this exact same engine (not
+stdlib `re`) at creation time - a pattern that would fail at scan time is rejected immediately instead,
+with a message that explains the restriction rather than just failing silently later.
+
+**Custom pattern names become detector names** (`Match.detector`), exactly like `CNIC`/`IBAN_PK`/etc. -
+`api/custom_patterns.py` normalizes and validates them to the same upper-snake-case shape (`^[A-Z][A-Z0-
+9_]{1,39}$`) and explicitly rejects any of the 33 built-in detector names, so a custom pattern can never
+silently shadow (and corrupt the classification of) a real built-in one.
+
+**Tier lookup is separate from the policy-pack YAML files.** A custom pattern's tier is per-installation
+and stored in the database, not shipped config - it isn't in any `policies/*.yaml` file and has exactly
+one tier the user picked, not a per-policy-pack variation. `classify_match`/`classify_matches`
+(`engine/policy/engine.py`) now take an optional `custom_tiers: Dict[str, Tier]` argument, checked *before*
+falling through to the selected policy pack, so a custom pattern's tier applies no matter which policy is
+selected for that scan - and a detector name neither `custom_tiers` nor the pack mentions still fails
+closed to `restricted`, same as before this feature existed.
+
+**Wired into every scan path**, not just `POST /scan`: the sync endpoints in `api/main.py`, all four
+Celery tasks in `api/tasks.py`, and - since `db_connector.scan_table`/`s3_connector.scan_prefix` call
+`detect_all` *internally*, once per row/object, rather than the caller doing it - `engine/connectors/db.py`
+and `engine/connectors/s3.py` both now also accept and thread through a `custom_patterns` parameter.
+
+**Confidence is fixed at Medium** for every custom-pattern match: there's no format validation/checksum to
+earn a higher tier from the way CNIC's mod-97 or a Luhn-checked card number can, but it's also not a loose
+coincidental guess the way an un-contextualized NTN match is - the user wrote this exact pattern on
+purpose, so Low would undersell it as much as High would oversell it.
+
+**Editing (2026-08-13)**: `custom_patterns.update_pattern()` is a genuine partial update - name, pattern,
+tier, and enabled can each be changed independently, and any field left unset keeps its current stored
+value. Editing the regex gets exactly the same RE2 safety validation `create_pattern` uses - a pattern
+already existing in the database is not a reason to skip the same check a brand-new one gets. Renaming
+still enforces the unique-name and reserved-built-in-name rules. The dashboard's Edit button switches that
+row into an inline form (name/pattern/tier + Save/Cancel) rather than a separate page, sharing the same
+`RegexTester` component the add-pattern form uses.
+
+**Live regex preview (2026-08-13)**: added after the user asked to make writing a pattern easier. The
+add/edit forms run the in-progress pattern against a user-typed "test text" sample using the *browser's*
+own regex engine (JavaScript's `RegExp`, not RE2) purely for instant feedback with no server round-trip -
+type a pattern, paste a sample line, see immediately what it matches. Because this preview engine is more
+permissive than RE2 (it supports lookahead/lookbehind/backreferences, which RE2 deliberately doesn't), a
+pattern using one of those could look correct in the live preview and then get rejected on save - so the
+preview also runs a quick client-side check for those constructs (`/\(\?[=!<]|\\[1-9]/`) and surfaces a
+warning immediately, rather than letting that surprise the user only after they submit.
+
+**A real test-infrastructure bug found writing this feature's tests, not a product bug**: the initial test
+suite for this feature used many separate small `asyncio.run(...)` calls and a bare (non-`with`)
+`TestClient(app)`, each of which gets its own fresh event loop under this codebase's per-loop connection
+pool (`api/db.py`) - and so its own lingering Postgres connection. Combined with the rest of the test
+suite, this pushed the real Postgres container (`deploy/docker-compose.dev.yml`, `max_connections=100`)
+over its limit - a reproduced `asyncpg.exceptions.TooManyConnectionsError`, causing 18 unrelated tests to
+fail. Fixed by consolidating each test to a single `asyncio.run()` call (one inner `async def` doing
+several awaits, not several top-level `asyncio.run()` calls) and switching the HTTP-level tests to a
+module-scoped `with TestClient(app) as client:` fixture, which reuses one loop/pool for every request made
+through it instead of one per request.
 
 ## Authentication (`api/auth.py`)
 
@@ -815,10 +894,11 @@ dynamic linking). `make check-licenses` runs a script that inspects every instal
 present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was chosen over `psycopg`
 (LGPL) for the Postgres driver, even though LGPL would have passed the check too. `boto3`, `celery`,
 `redis` (the Python client), `openpyxl` (`.xlsx`), `python-docx` (`.docx`), `pypdf` (`.pdf`), `Pillow`
-(image handling), and `pytesseract` (the OCR wrapper for `.png`) are Apache-2.0/BSD-3/MIT/MIT/MIT/BSD-3/
-MIT-CMU/Apache-2.0 respectively and all clear the same gate. `.doc`/`.xls` (the legacy Word/Excel binary
-formats) are deliberately unsupported partly *because* of this gate - the realistic library options for
-reading them pull in GPL-licensed tooling in places, which this project can't ship.
+(image handling), `pytesseract` (the OCR wrapper for `.png`), and `google-re2` (the ReDoS-safe engine
+behind [custom patterns](#custom-patterns-enginedetectorscustompy)) are Apache-2.0/BSD-3/MIT/MIT/MIT/
+BSD-3/MIT-CMU/Apache-2.0/BSD-3 respectively and all clear the same gate. `.doc`/`.xls` (the legacy
+Word/Excel binary formats) are deliberately unsupported partly *because* of this gate - the realistic
+library options for reading them pull in GPL-licensed tooling in places, which this project can't ship.
 
 **`_license_strings` gap found and fixed while adding these dependencies (2026-08-10)**: `pypdf` and
 `Pillow` both declare their license only via PEP 639's `License-Expression` metadata field, with an empty

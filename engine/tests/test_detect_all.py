@@ -1,5 +1,6 @@
 from engine.detectors import _is_outclassed, detect_all
 from engine.detectors.base import Confidence, Match
+from engine.detectors.custom import CustomPatternDef
 
 
 def test_ntn_tail_of_cnic_is_suppressed():
@@ -116,6 +117,36 @@ def test_not_outclassed_by_same_detector():
 
 def test_no_match_in_unrelated_text():
     assert detect_all("Nothing sensitive here.") == []
+
+
+# --------------------------------------------------------- Custom patterns
+
+
+def test_detect_all_applies_custom_patterns():
+    definition = CustomPatternDef(name="EMPLOYEE_ID", pattern=r"EMP-\d{6}", confidence=Confidence.MEDIUM)
+    text = "CNIC: 42101-1234567-1, Employee ID: EMP-123456"
+    matches = detect_all(text, custom_patterns=[definition])
+    detectors = {m.detector for m in matches}
+    assert "CNIC" in detectors
+    assert "EMPLOYEE_ID" in detectors
+
+
+def test_detect_all_without_custom_patterns_arg_is_unaffected():
+    # Backward compatibility: every existing caller that doesn't pass
+    # custom_patterns (the default, None) must behave exactly as before.
+    text = "CNIC: 42101-1234567-1"
+    assert detect_all(text) == detect_all(text, custom_patterns=None)
+
+
+def test_detect_all_custom_pattern_can_be_suppressed_by_a_more_confident_builtin():
+    # A custom pattern that happens to coincidentally match a substring a
+    # built-in detector already explains more confidently gets the same
+    # containment-suppression treatment as any two built-in detectors would -
+    # no special-casing for custom patterns in _is_outclassed.
+    definition = CustomPatternDef(name="LOOSE_DIGITS", pattern=r"\d{7}", confidence=Confidence.LOW)
+    text = "CNIC: 42101-1234567-1"
+    matches = detect_all(text, custom_patterns=[definition])
+    assert not any(m.detector == "LOOSE_DIGITS" for m in matches)
 
 
 # ------------------------------------------ Tabular column-header synthesis

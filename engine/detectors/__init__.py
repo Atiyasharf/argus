@@ -5,6 +5,7 @@ from . import (
     biometric,
     cnic,
     credit_card,
+    custom,
     dob,
     email,
     gps_coordinates,
@@ -141,10 +142,20 @@ def _is_outclassed(match: Match, others: List[Match]) -> bool:
     return False
 
 
-def detect_all(text: str) -> List[Match]:
+def detect_all(text: str, custom_patterns: Optional[List["custom.CustomPatternDef"]] = None) -> List[Match]:
     matches: List[Match] = []
     for module in DETECTORS:
         matches.extend(module.detect(text))
+
+    # User-defined patterns (see engine/detectors/custom.py) - passed in
+    # rather than hardcoded in DETECTORS because they come from the
+    # database, per-installation, not from code shipped with Argus. Runs on
+    # the real text only, same as every format-based built-in detector
+    # (CNIC, IBAN_PK, ...) - a custom pattern is just a regex, no label
+    # requirement, so it doesn't need the tabular column-header synthesis
+    # below (that's only for the label-anchored detectors).
+    if custom_patterns:
+        matches.extend(custom.detect_custom(text, custom_patterns))
 
     synthesized = _synthesize_column_labeled_rows(text)
     if synthesized is not None:

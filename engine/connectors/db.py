@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from ..detectors import detect_all
 from ..detectors.base import Match
+from ..detectors.custom import CustomPatternDef
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -15,7 +16,11 @@ def validate_identifier(name: str) -> None:
         raise ValueError(f"Invalid identifier: {name!r}")
 
 
-def scan_rows(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> List[Match]:
+def scan_rows(
+    rows: Sequence[Mapping[str, Any]],
+    columns: Sequence[str],
+    custom_patterns: Optional[Sequence[CustomPatternDef]] = None,
+) -> List[Match]:
     """Pure scanning logic over already-fetched rows, independent of asyncpg for easy testing."""
     matches: List[Match] = []
     for row_index, row in enumerate(rows):
@@ -23,7 +28,7 @@ def scan_rows(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> List
             value = row.get(column)
             if value is None:
                 continue
-            for match in detect_all(str(value)):
+            for match in detect_all(str(value), custom_patterns=custom_patterns):
                 match.metadata = {**match.metadata, "column": column, "row": row_index}
                 matches.append(match)
     return matches
@@ -56,6 +61,7 @@ async def scan_table(
     table: str,
     columns: Optional[Sequence[str]] = None,
     limit: int = 1000,
+    custom_patterns: Optional[Sequence[CustomPatternDef]] = None,
 ) -> Tuple[List[Match], int, List[str]]:
     """Fetch up to `limit` rows from `table` (auto-discovering text columns if none given) and scan them."""
     validate_identifier(table)
@@ -63,4 +69,4 @@ async def scan_table(
     if not resolved_columns:
         return [], 0, []
     rows = await fetch_rows(conn, table, resolved_columns, limit)
-    return scan_rows(rows, resolved_columns), len(rows), resolved_columns
+    return scan_rows(rows, resolved_columns, custom_patterns), len(rows), resolved_columns
