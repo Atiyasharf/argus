@@ -39,7 +39,7 @@ function StatTile({
   const color = tone ? `var(--tier-${tone})` : 'var(--accent)'
   return (
     <div
-      className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm"
+      className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm"
       style={{ borderLeft: `3px solid ${color}` }}
     >
       <svg width="18" height="18" viewBox="0 0 24 24" fill={color} aria-hidden="true" className="shrink-0 opacity-90">
@@ -57,7 +57,7 @@ function StatTile({
 
 function StatTileSkeleton() {
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm">
+    <div className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-sm">
       <div className="h-[18px] w-[18px] shrink-0 animate-pulse rounded bg-[var(--surface-sunken)]" />
       <div className="flex flex-col gap-1.5">
         <div className="h-2.5 w-14 animate-pulse rounded bg-[var(--surface-sunken)]" />
@@ -69,7 +69,7 @@ function StatTileSkeleton() {
 
 function RecentActivitySkeleton() {
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--border)]">
+    <div className="overflow-hidden rounded-xl border border-[var(--border)]">
       <table className="w-full min-w-[480px] border-collapse text-sm">
         <thead>
           <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
@@ -104,7 +104,7 @@ function RecentActivitySkeleton() {
 
 function EmptyActivityState() {
   return (
-    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-12 text-center">
+    <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-12 text-center">
       <svg
         width="36"
         height="36"
@@ -129,7 +129,7 @@ function EmptyActivityState() {
       </div>
       <Link
         to="/scan"
-        className="rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity hover:opacity-90"
+        className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity hover:opacity-90"
       >
         Run your first scan
       </Link>
@@ -179,13 +179,13 @@ export default function HomePage() {
         <div className="flex gap-3">
           <Link
             to="/scan"
-            className="rounded-md bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-px hover:opacity-90 hover:shadow"
+            className="rounded-full bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-px hover:opacity-90 hover:shadow"
           >
             New scan
           </Link>
           <Link
             to="/scans"
-            className="rounded-md border border-[var(--border)] px-4 py-2 text-sm font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-sunken)]"
+            className="rounded-full border border-[var(--border)] px-4 py-2 text-sm font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-sunken)]"
           >
             View history
           </Link>

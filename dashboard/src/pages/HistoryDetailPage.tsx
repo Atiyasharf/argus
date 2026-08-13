@@ -54,7 +54,7 @@ export default function HistoryDetailPage() {
             type="button"
             onClick={handleDelete}
             disabled={deleting}
-            className="rounded-md border border-[var(--tier-restricted)] px-3 py-1.5 text-sm text-[var(--tier-restricted)] hover:bg-[var(--tier-restricted-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-full border border-[var(--tier-restricted)] px-3 py-1.5 text-sm text-[var(--tier-restricted)] hover:bg-[var(--tier-restricted-soft)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {deleting ? 'Deleting…' : 'Delete scan'}
           </button>
@@ -62,7 +62,7 @@ export default function HistoryDetailPage() {
       </div>
 
       {error && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {error}
         </div>
       )}
@@ -83,7 +83,7 @@ export default function HistoryDetailPage() {
           </div>
 
           {Object.keys(scan.source).length > 0 && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
               <p className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
                 Source
               </p>

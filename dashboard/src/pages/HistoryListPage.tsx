@@ -44,7 +44,7 @@ export default function HistoryListPage() {
           <select
             value={scanType}
             onChange={(e) => setScanType(e.target.value as ScanType | 'all')}
-            className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
           >
             {SCAN_TYPES.map((t) => (
               <option key={t} value={t}>
@@ -56,7 +56,7 @@ export default function HistoryListPage() {
       </div>
 
       {error && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {error}
         </div>
       )}
@@ -68,7 +68,7 @@ export default function HistoryListPage() {
       )}
 
       {scans !== null && scans.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
+        <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
           <table className="w-full min-w-[720px] border-collapse text-sm">
             <thead>
               <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">

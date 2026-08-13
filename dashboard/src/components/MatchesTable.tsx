@@ -23,7 +23,7 @@ export default function MatchesTable({ matches }: { matches: MatchLike[] }) {
   const hasLocation = matches.some((m) => m.column !== undefined || m.key !== undefined)
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
+    <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
       <table className="w-full min-w-[560px] border-collapse text-sm">
         <thead>
           <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">

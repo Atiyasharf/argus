@@ -173,9 +173,9 @@ export default function NewScanPage() {
         </p>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <div className="flex flex-wrap items-center gap-4">
-          <div className="flex flex-wrap rounded-md border border-[var(--border)] p-0.5">
+          <div className="flex flex-wrap rounded-lg border border-[var(--border)] p-0.5">
             {MODES.map((m) => (
               <button
                 key={m}
@@ -202,7 +202,7 @@ export default function NewScanPage() {
             <select
               value={policy}
               onChange={(e) => setPolicy(e.target.value as PolicyName)}
-              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
             >
               {POLICIES.map((p) => (
                 <option key={p} value={p}>
@@ -219,7 +219,7 @@ export default function NewScanPage() {
             onChange={(e) => setText(e.target.value)}
             placeholder="Paste text to scan…"
             rows={8}
-            className="w-full resize-y rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+            className="w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 font-mono text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
           />
         )}
 
@@ -228,7 +228,7 @@ export default function NewScanPage() {
             type="file"
             accept=".txt,.csv,.xlsx,.docx,.pdf,.png"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="text-sm text-[var(--ink-muted)] file:mr-3 file:rounded-md file:border-0 file:bg-[var(--accent-soft)] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-[var(--accent-ink)]"
+            className="text-sm text-[var(--ink-muted)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent-soft)] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-[var(--accent-ink)]"
           />
         )}
 
@@ -341,20 +341,20 @@ export default function NewScanPage() {
         <button
           type="submit"
           disabled={!canSubmit || submitting}
-          className="self-start rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50"
+          className="self-start rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white transition-opacity disabled:opacity-50"
         >
           {submitting ? (jobStatus ? `Waiting for job… (${jobStatus})` : 'Scanning…') : 'Scan'}
         </button>
       </form>
 
       {error && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {error}
         </div>
       )}
 
       {result && (
-        <div className="flex flex-col gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+        <div className="flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <div className="flex flex-wrap items-center gap-3">
             <SensitivityBadge tier={result.classification} />
             <span className="text-sm text-[var(--ink-muted)]">
@@ -368,7 +368,7 @@ export default function NewScanPage() {
           </div>
 
           {result.scanned_keys && (
-            <div className="rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
               <p>
                 Scanned {result.scanned_keys.length} object{result.scanned_keys.length === 1 ? '' : 's'}
                 {result.truncated && (
@@ -403,7 +403,7 @@ export default function NewScanPage() {
 }
 
 const inputClass =
-  'w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]'
+  'w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]'
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (

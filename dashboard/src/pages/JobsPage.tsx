@@ -111,7 +111,7 @@ export default function JobsPage() {
       </p>
 
       {error && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {error}
         </div>
       )}
@@ -123,7 +123,7 @@ export default function JobsPage() {
       )}
 
       {jobs !== null && jobs.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
+        <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
           <table className="w-full min-w-[760px] border-collapse text-sm">
             <thead>
               <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
@@ -166,7 +166,7 @@ export default function JobsPage() {
                             type="button"
                             onClick={() => handleRetry(job.job_id)}
                             disabled={retryingId === job.job_id}
-                            className="shrink-0 rounded-md border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-50"
+                            className="shrink-0 rounded-lg border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {retryingId === job.job_id ? 'Retrying…' : 'Retry'}
                           </button>

@@ -1,16 +1,21 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "IBM Plex Sans", -apple-system, "Segoe UI", ui-sans-serif, Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+}
+
 :root {
-  --bg: #f3f5f4;
+  --bg: #f5f7f5;
   --surface: #ffffff;
-  --surface-sunken: #ebeeec;
-  --ink: #12201a;
-  --ink-muted: #4b5a53;
-  --ink-faint: #7c8a83;
-  --border: #d8dfdb;
+  --surface-sunken: #f2f5f3;
+  --ink: #0f2a1d;
+  --ink-muted: #51625a;
+  --ink-faint: #7d8d85;
+  --border: #dde4df;
   --accent: #0f6b3c;
   --accent-ink: #0a4b2a;
-  --accent-soft: #e4f0e9;
+  --accent-soft: #e3f0e8;
 
   --tier-public: #5b6660;
   --tier-public-soft: #e7eae8;
@@ -31,33 +36,93 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0c120f;
-    --surface: #131b16;
-    --surface-sunken: #0e1512;
-    --ink: #e7eeea;
-    --ink-muted: #9fb0a7;
-    --ink-faint: #6c7c74;
-    --border: #24352c;
-    --accent: #3fcb88;
-    --accent-ink: #b7f0d2;
+    --bg: #0b0f0d;
+    --surface: #121815;
+    --surface-sunken: #0e1411;
+    --ink: #e9f2ec;
+    --ink-muted: #8fa298;
+    --ink-faint: #63756c;
+    --border: #1f2a24;
+    --accent: #45d98a;
+    --accent-ink: #a9ecc6;
     --accent-soft: #163326;
 
-    --tier-public: #93a29a;
+    --tier-public: #8fa298;
     --tier-public-soft: #1c2621;
-    --tier-internal: #6badde;
+    --tier-internal: #6fb6ea;
     --tier-internal-soft: #12293a;
-    --tier-confidential: #e3a63c;
+    --tier-confidential: #e8b34c;
     --tier-confidential-soft: #332707;
-    --tier-restricted: #ef5b52;
+    --tier-restricted: #ff6f61;
     --tier-restricted-soft: #3a1512;
 
-    --conf-high: #3fcb88;
+    --conf-high: #45d98a;
     --conf-high-soft: #12301f;
-    --conf-medium: #e3a63c;
+    --conf-medium: #e8b34c;
     --conf-medium-soft: #332707;
-    --conf-low: #93a29a;
+    --conf-low: #8fa298;
     --conf-low-soft: #1c2621;
   }
+}
+
+/* Manual toggle (ThemeToggle component) - takes precedence over the OS
+   preference above via higher selector specificity, in both directions. */
+:root[data-theme='light'] {
+  --bg: #f5f7f5;
+  --surface: #ffffff;
+  --surface-sunken: #f2f5f3;
+  --ink: #0f2a1d;
+  --ink-muted: #51625a;
+  --ink-faint: #7d8d85;
+  --border: #dde4df;
+  --accent: #0f6b3c;
+  --accent-ink: #0a4b2a;
+  --accent-soft: #e3f0e8;
+
+  --tier-public: #5b6660;
+  --tier-public-soft: #e7eae8;
+  --tier-internal: #1d6fa5;
+  --tier-internal-soft: #dceaf3;
+  --tier-confidential: #9c6a00;
+  --tier-confidential-soft: #fbedd2;
+  --tier-restricted: #b3261e;
+  --tier-restricted-soft: #f8dedc;
+
+  --conf-high: #146c43;
+  --conf-high-soft: #ddf0e5;
+  --conf-medium: #9c6a00;
+  --conf-medium-soft: #fbedd2;
+  --conf-low: #5b6660;
+  --conf-low-soft: #e7eae8;
+}
+
+:root[data-theme='dark'] {
+  --bg: #0b0f0d;
+  --surface: #121815;
+  --surface-sunken: #0e1411;
+  --ink: #e9f2ec;
+  --ink-muted: #8fa298;
+  --ink-faint: #63756c;
+  --border: #1f2a24;
+  --accent: #45d98a;
+  --accent-ink: #a9ecc6;
+  --accent-soft: #163326;
+
+  --tier-public: #8fa298;
+  --tier-public-soft: #1c2621;
+  --tier-internal: #6fb6ea;
+  --tier-internal-soft: #12293a;
+  --tier-confidential: #e8b34c;
+  --tier-confidential-soft: #332707;
+  --tier-restricted: #ff6f61;
+  --tier-restricted-soft: #3a1512;
+
+  --conf-high: #45d98a;
+  --conf-high-soft: #12301f;
+  --conf-medium: #e8b34c;
+  --conf-medium-soft: #332707;
+  --conf-low: #8fa298;
+  --conf-low-soft: #1c2621;
 }
 
 * {
@@ -75,6 +140,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family:
+    "IBM Plex Sans",
     -apple-system,
     "Segoe UI",
     ui-sans-serif,
@@ -82,11 +148,13 @@ body {
     Helvetica,
     Arial,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 code,
 .mono {
   font-family:
+    "IBM Plex Mono",
     ui-monospace,
     "Cascadia Code",
     "SF Mono",

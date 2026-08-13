@@ -6,7 +6,7 @@ import SensitivityBadge from '../components/SensitivityBadge'
 const TIERS: Sensitivity[] = ['public', 'internal', 'confidential', 'restricted']
 
 const inputClass =
-  'w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]'
+  'w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]'
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -47,7 +47,7 @@ function useRegexTest(pattern: string, testText: string) {
 function RegexTester({ pattern, testText, onTestTextChange }: { pattern: string; testText: string; onTestTextChange: (v: string) => void }) {
   const { matches, error, unsupported } = useRegexTest(pattern, testText)
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-sunken)] p-3">
+    <div className="flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3">
       <Field label="Test text" hint="Paste a sample line here to see what this pattern matches, live">
         <textarea
           value={testText}
@@ -114,7 +114,7 @@ function AddPatternForm({ onAdded }: { onAdded: () => void }) {
   return (
     <form
       onSubmit={handleSubmit}
-      className="flex flex-col gap-4 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm"
+      className="flex flex-col gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm"
     >
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_2fr_auto]">
         <Field label="Name" hint="Letters, digits, underscores">
@@ -137,7 +137,7 @@ function AddPatternForm({ onAdded }: { onAdded: () => void }) {
           <select
             value={tier}
             onChange={(e) => setTier(e.target.value as Sensitivity)}
-            className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--ink)]"
+            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--ink)]"
           >
             {TIERS.map((t) => (
               <option key={t} value={t}>
@@ -166,7 +166,7 @@ function AddPatternForm({ onAdded }: { onAdded: () => void }) {
       </p>
 
       {formError && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {formError}
         </div>
       )}
@@ -174,7 +174,7 @@ function AddPatternForm({ onAdded }: { onAdded: () => void }) {
       <button
         type="submit"
         disabled={!name.trim() || !pattern.trim() || submitting}
-        className="self-start rounded-md bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-px hover:opacity-90 hover:shadow disabled:opacity-50"
+        className="self-start rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-px hover:opacity-90 hover:shadow disabled:opacity-50"
       >
         {submitting ? 'Adding…' : 'Add pattern'}
       </button>
@@ -223,7 +223,7 @@ function EditPatternRow({ p, onSaved, onCancel }: { p: CustomPattern; onSaved: (
               <select
                 value={tier}
                 onChange={(e) => setTier(e.target.value as Sensitivity)}
-                className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--ink)]"
+                className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-sm text-[var(--ink)]"
               >
                 {TIERS.map((t) => (
                   <option key={t} value={t}>
@@ -237,7 +237,7 @@ function EditPatternRow({ p, onSaved, onCancel }: { p: CustomPattern; onSaved: (
           <RegexTester pattern={pattern} testText={testText} onTestTextChange={setTestText} />
 
           {error && (
-            <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-3 py-2 text-xs text-[var(--tier-restricted)]">
+            <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-3 py-2 text-xs text-[var(--tier-restricted)]">
               {error}
             </div>
           )}
@@ -247,14 +247,14 @@ function EditPatternRow({ p, onSaved, onCancel }: { p: CustomPattern; onSaved: (
               type="button"
               onClick={handleSave}
               disabled={!name.trim() || !pattern.trim() || saving}
-              className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="rounded-full bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-white shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {saving ? 'Saving…' : 'Save'}
             </button>
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-md border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--ink)] transition-colors hover:bg-[var(--surface)]"
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm font-medium text-[var(--ink)] transition-colors hover:bg-[var(--surface)]"
             >
               Cancel
             </button>
@@ -314,7 +314,7 @@ export default function CustomPatternsPage() {
       <AddPatternForm onAdded={refresh} />
 
       {listError && (
-        <div className="rounded-md border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
+        <div className="rounded-lg border border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)] px-4 py-3 text-sm text-[var(--tier-restricted)]">
           {listError}
         </div>
       )}
@@ -322,7 +322,7 @@ export default function CustomPatternsPage() {
       {patterns === null && !listError && <p className="text-sm text-[var(--ink-faint)]">Loading…</p>}
 
       {patterns !== null && patterns.length === 0 && (
-        <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
           <p className="text-sm font-medium text-[var(--ink)]">No custom patterns yet</p>
           <p className="max-w-xs text-xs text-[var(--ink-faint)]">
             Add one above to start detecting data specific to your organization.
@@ -331,7 +331,7 @@ export default function CustomPatternsPage() {
       )}
 
       {patterns !== null && patterns.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-[var(--border)] shadow-sm">
+        <div className="overflow-x-auto rounded-xl border border-[var(--border)] shadow-sm">
           <table className="w-full min-w-[640px] border-collapse text-sm">
             <thead>
               <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
