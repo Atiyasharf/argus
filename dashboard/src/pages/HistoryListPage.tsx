@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import { ApiError, listScans } from '../api'
 import type { ScanHistorySummary, ScanType } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
+import ExportButtons from '../components/ExportButtons'
 
 const SCAN_TYPES: Array<ScanType | 'all'> = ['all', 'text', 'file', 'db', 's3', 's3_prefix']
 
@@ -37,22 +38,25 @@ export default function HistoryListPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-[var(--ink)]">History</h1>
-        <label className="flex items-center gap-2 text-sm text-[var(--ink-muted)]">
-          Type
-          <select
-            value={scanType}
-            onChange={(e) => setScanType(e.target.value as ScanType | 'all')}
-            className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
-          >
-            {SCAN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm text-[var(--ink-muted)]">
+            Type
+            <select
+              value={scanType}
+              onChange={(e) => setScanType(e.target.value as ScanType | 'all')}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
+            >
+              {SCAN_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </label>
+          <ExportButtons scans={scans ?? []} filenamePrefix={`argus-history-${scanType}`} />
+        </div>
       </div>
 
       {error && (

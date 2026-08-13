@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError, listJobs, retryJob } from '../api'
+import { ApiError, retryJob } from '../api'
 import type { JobSummary } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
+import { useJobs } from '../hooks/useJobs'
 
-const POLL_INTERVAL_MS = 3000
-const ACTIVE_STATUSES = new Set(['pending', 'started'])
 // Mirrors api/main.py's _RETRYABLE_SCAN_TYPES: file/db scans never persist
 // what they'd need to replay (uploaded bytes, DSN), so retry isn't offered
 // for them client-side either - showing a button that always 400s is worse
@@ -43,36 +42,10 @@ function shortId(id: string): string {
 }
 
 export default function JobsPage() {
-  const [jobs, setJobs] = useState<JobSummary[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { jobs, error: loadError, refresh } = useJobs(100)
+  const [retryError, setRetryError] = useState<string | null>(null)
   const [retryingId, setRetryingId] = useState<string | null>(null)
-  const timerRef = useRef<number | undefined>(undefined)
-  const cancelledRef = useRef(false)
-
-  const load = useCallback(async () => {
-    window.clearTimeout(timerRef.current)
-    try {
-      const rows = await listJobs(100)
-      if (cancelledRef.current) return
-      setJobs(rows)
-      setError(null)
-      const stillActive = rows.some((row) => ACTIVE_STATUSES.has(row.status))
-      if (stillActive) {
-        timerRef.current = window.setTimeout(load, POLL_INTERVAL_MS)
-      }
-    } catch (err) {
-      if (!cancelledRef.current) setError(err instanceof ApiError ? err.message : 'Could not load jobs.')
-    }
-  }, [])
-
-  useEffect(() => {
-    cancelledRef.current = false
-    load()
-    return () => {
-      cancelledRef.current = true
-      window.clearTimeout(timerRef.current)
-    }
-  }, [load])
+  const error = loadError ?? retryError
 
   // Reverse of each job's own `retried_from`: which job(s), if any, retried
   // *this* one. Built client-side from the already-loaded list rather than a
@@ -91,12 +64,12 @@ export default function JobsPage() {
 
   async function handleRetry(jobId: string) {
     setRetryingId(jobId)
-    setError(null)
+    setRetryError(null)
     try {
       await retryJob(jobId)
-      await load() // pick up the new job immediately, and resume polling for it
+      await refresh() // pick up the new job immediately, and resume polling for it
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not retry this job.')
+      setRetryError(err instanceof ApiError ? err.message : 'Could not retry this job.')
     } finally {
       setRetryingId(null)
     }

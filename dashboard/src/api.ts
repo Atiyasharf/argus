@@ -29,6 +29,18 @@ export function setApiKey(key: string): void {
 
 export class ApiError extends Error {}
 
+// Bypasses request()'s JSON/error-detail handling - /health never requires
+// auth (api/auth.py exempts it) and a reachability check only needs a
+// boolean, not parsed response bodies.
+export async function checkHealth(): Promise<boolean> {
+  try {
+    const response = await fetch(`${BASE}/health`)
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   const apiKey = getApiKey()

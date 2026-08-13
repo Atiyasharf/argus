@@ -3,12 +3,14 @@ import { Link, NavLink } from 'react-router'
 import { getApiKey, setApiKey } from '../api'
 import ArgusLogo from './ArgusLogo'
 import ThemeToggle from './ThemeToggle'
+import StatusBadge from './StatusBadge'
 
 const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/', label: 'Home', end: true },
   { to: '/scan', label: 'New scan' },
   { to: '/jobs', label: 'Jobs' },
   { to: '/scans', label: 'History' },
+  { to: '/reports', label: 'Reports' },
   { to: '/patterns', label: 'Custom patterns' },
 ]
 
@@ -57,19 +59,23 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      <div className="mt-auto flex flex-col gap-1.5 rounded-lg border border-[var(--border)] p-3">
-        <label htmlFor="api-key" className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-          API key
-        </label>
-        <input
-          id="api-key"
-          type="password"
-          value={apiKey}
-          onChange={handleApiKeyChange}
-          autoComplete="off"
-          placeholder="only if the server requires one"
-          className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-        />
+      <div className="mt-auto flex flex-col gap-3">
+        <StatusBadge />
+
+        <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] p-3">
+          <label htmlFor="api-key" className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
+            API key
+          </label>
+          <input
+            id="api-key"
+            type="password"
+            value={apiKey}
+            onChange={handleApiKeyChange}
+            autoComplete="off"
+            placeholder="only if the server requires one"
+            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--ink)] outline-none focus:border-[var(--accent)]"
+          />
+        </div>
       </div>
     </aside>
   )

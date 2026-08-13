@@ -6,6 +6,7 @@ import JobsPage from './pages/JobsPage'
 import HistoryListPage from './pages/HistoryListPage'
 import HistoryDetailPage from './pages/HistoryDetailPage'
 import CustomPatternsPage from './pages/CustomPatternsPage'
+import ReportsPage from './pages/ReportsPage'
 
 export default function App() {
   return (
@@ -20,6 +21,7 @@ export default function App() {
             <Route path="/scans" element={<HistoryListPage />} />
             <Route path="/scans/:id" element={<HistoryDetailPage />} />
             <Route path="/patterns" element={<CustomPatternsPage />} />
+            <Route path="/reports" element={<ReportsPage />} />
           </Routes>
         </div>
       </main>
