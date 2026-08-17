@@ -168,20 +168,20 @@ export default function HomePage() {
       )}
 
       {scans === null && !error && (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
-          {[0, 1, 2, 3].map((i) => (
-            <StatCardSkeleton key={i} />
-          ))}
-          <div className="sm:col-span-2">
-            <StatCardSkeleton />
+        <div className="flex flex-col gap-5">
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <StatCardSkeleton key={i} />
+            ))}
           </div>
+          <StatCardSkeleton />
         </div>
       )}
       {scans !== null && total === 0 && <EmptyActivityState />}
 
       {scans !== null && total > 0 && (
         <>
-          <div className="grid grid-cols-1 items-start gap-5 sm:grid-cols-3">
+          <div className="grid grid-cols-2 items-start gap-5 sm:grid-cols-4">
             <StatCard label="Scans" value={total} caption="total recorded" />
             <StatCard
               label="Restricted"
@@ -201,10 +201,9 @@ export default function HomePage() {
               tone="public"
               caption={`${Math.round((tierCounts.public / total) * 100)}% of scans`}
             />
-            <div className="sm:col-span-2">
-              <SensitivityMix total={total} tierCounts={tierCounts} size={140} thickness={18} />
-            </div>
           </div>
+
+          <SensitivityMix total={total} tierCounts={tierCounts} size={140} thickness={18} />
 
           <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
             {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} />}
