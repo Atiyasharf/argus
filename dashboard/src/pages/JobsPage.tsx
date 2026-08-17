@@ -12,7 +12,7 @@ import { useJobs } from '../hooks/useJobs'
 const RETRYABLE_SCAN_TYPES = new Set(['s3', 's3_prefix'])
 
 const STATUS_STYLE: Record<string, string> = {
-  pending: 'bg-[var(--surface-sunken)] text-[var(--ink-muted)]',
+  pending: 'bg-[var(--surface-sunken)] text-[var(--ink-faint)]',
   started: 'bg-[var(--accent-soft)] text-[var(--accent-ink)]',
   success: 'bg-[var(--tier-public-soft)] text-[var(--tier-public)]',
   failure: 'bg-[var(--tier-restricted-soft)] text-[var(--tier-restricted)]',
@@ -21,7 +21,9 @@ const STATUS_STYLE: Record<string, string> = {
 function StatusPill({ status }: { status: string }) {
   const style = STATUS_STYLE[status] ?? 'bg-[var(--surface-sunken)] text-[var(--ink-muted)]'
   return (
-    <span className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${style}`}>{status}</span>
+    <span className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wide uppercase ${style}`}>
+      {status}
+    </span>
   )
 }
 
@@ -96,70 +98,69 @@ export default function JobsPage() {
       )}
 
       {jobs !== null && jobs.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
-          <table className="w-full min-w-[760px] border-collapse text-sm">
-            <thead>
-              <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-                <th className="px-3 py-2">Submitted</th>
-                <th className="px-3 py-2">Type</th>
-                <th className="px-3 py-2">Source</th>
-                <th className="px-3 py-2">Policy</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2">Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((job) => (
-                <tr key={job.job_id} className="border-t border-[var(--border)] hover:bg-[var(--surface-sunken)]">
-                  <td className="px-3 py-2 whitespace-nowrap">
+        <div className="flex flex-col gap-2.5">
+          {jobs.map((job) => {
+            const failed = job.status === 'failure' || Boolean(job.result?.error)
+            return (
+              <div
+                key={job.job_id}
+                className={`flex flex-col gap-2 rounded-xl border p-3.5 text-sm ${
+                  failed
+                    ? 'border-[var(--tier-restricted)] bg-[var(--tier-restricted-soft)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] shadow-sm'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <StatusPill status={job.status} />
+                  <span className="font-mono text-xs text-[var(--ink-muted)]">{job.scan_type}</span>
+                  <span className="font-mono text-xs text-[var(--ink-faint)]">policy: {job.policy}</span>
+                  <span className="ml-auto text-xs text-[var(--ink-faint)]">
                     {new Date(job.submitted_at).toLocaleString()}
+                  </span>
+                </div>
+
+                <div className="font-mono text-xs text-[var(--ink-muted)]">{summarizeSource(job)}</div>
+
+                {(job.retried_from || (retriedAs.get(job.job_id) ?? []).length > 0) && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--ink-faint)]">
                     {job.retried_from && (
-                      <div className="mt-0.5 text-xs text-[var(--ink-faint)]" title={job.retried_from}>
-                        ↻ retry of {shortId(job.retried_from)}
-                      </div>
+                      <span title={job.retried_from}>↻ retry of {shortId(job.retried_from)}</span>
                     )}
                     {(retriedAs.get(job.job_id) ?? []).map((childId) => (
-                      <div key={childId} className="mt-0.5 text-xs text-[var(--ink-faint)]" title={childId}>
+                      <span key={childId} title={childId}>
                         → retried as {shortId(childId)}
-                      </div>
+                      </span>
                     ))}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-xs">{job.scan_type}</td>
-                  <td className="px-3 py-2 text-[var(--ink-muted)]">{summarizeSource(job)}</td>
-                  <td className="px-3 py-2 font-mono text-xs">{job.policy}</td>
-                  <td className="px-3 py-2">
-                    <StatusPill status={job.status} />
-                  </td>
-                  <td className="px-3 py-2">
-                    {job.result?.error && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs text-[var(--tier-restricted)]">{job.result.error}</span>
-                        {RETRYABLE_SCAN_TYPES.has(job.scan_type) && (
-                          <button
-                            type="button"
-                            onClick={() => handleRetry(job.job_id)}
-                            disabled={retryingId === job.job_id}
-                            className="shrink-0 rounded-lg border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--ink-muted)] hover:bg-[var(--surface-sunken)] hover:text-[var(--ink)] disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {retryingId === job.job_id ? 'Retrying…' : 'Retry'}
-                          </button>
-                        )}
-                      </div>
+                  </div>
+                )}
+
+                {job.result?.error && (
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs text-[var(--tier-restricted)]">{job.result.error}</span>
+                    {RETRYABLE_SCAN_TYPES.has(job.scan_type) && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetry(job.job_id)}
+                        disabled={retryingId === job.job_id}
+                        className="shrink-0 rounded-md border border-[var(--tier-restricted)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--tier-restricted)] transition-colors hover:bg-[var(--tier-restricted-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {retryingId === job.job_id ? 'Retrying…' : 'Retry'}
+                      </button>
                     )}
-                    {job.result?.classification && (
-                      <Link to={`/scans/${job.job_id}`} className="flex items-center gap-2 hover:underline">
-                        <SensitivityBadge tier={job.result.classification} />
-                        <span className="text-xs text-[var(--ink-faint)]">
-                          {job.result.match_count} match{job.result.match_count === 1 ? '' : 'es'}
-                        </span>
-                      </Link>
-                    )}
-                    {!job.result && <span className="text-xs text-[var(--ink-faint)]">—</span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </div>
+                )}
+
+                {job.result?.classification && (
+                  <Link to={`/scans/${job.job_id}`} className="flex w-fit items-center gap-2 hover:underline">
+                    <SensitivityBadge tier={job.result.classification} />
+                    <span className="text-xs text-[var(--ink-faint)]">
+                      {job.result.match_count} match{job.result.match_count === 1 ? '' : 'es'}
+                    </span>
+                  </Link>
+                )}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
