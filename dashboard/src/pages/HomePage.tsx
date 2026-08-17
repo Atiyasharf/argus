@@ -169,8 +169,8 @@ export default function HomePage() {
 
       {scans === null && !error && (
         <div className="flex flex-col gap-5">
-          <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => (
+          <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+            {[0, 1, 2, 3, 4].map((i) => (
               <StatCardSkeleton key={i} />
             ))}
           </div>
@@ -181,8 +181,8 @@ export default function HomePage() {
 
       {scans !== null && total > 0 && (
         <>
-          <div className="grid grid-cols-2 items-start gap-5 sm:grid-cols-4">
-            <StatCard label="Scans" value={total} caption="total recorded" />
+          <div className="grid grid-cols-2 items-start gap-5 sm:grid-cols-3 lg:grid-cols-5">
+            <StatCard label="Total classified" value={total} caption="files scanned" />
             <StatCard
               label="Restricted"
               value={tierCounts.restricted}
@@ -194,6 +194,12 @@ export default function HomePage() {
               value={tierCounts.confidential}
               tone="confidential"
               caption={`${Math.round((tierCounts.confidential / total) * 100)}% of scans`}
+            />
+            <StatCard
+              label="Internal"
+              value={tierCounts.internal}
+              tone="internal"
+              caption={`${Math.round((tierCounts.internal / total) * 100)}% of scans`}
             />
             <StatCard
               label="Public"
