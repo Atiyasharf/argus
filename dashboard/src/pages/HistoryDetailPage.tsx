@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError, deleteScan, getScan } from '../api'
 import type { ScanHistoryDetail } from '../types'
-import SensitivityBadge from '../components/SensitivityBadge'
-import MatchesTable from '../components/MatchesTable'
+import ScanReportView from '../components/ScanReportView'
 
 export default function HistoryDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -70,43 +69,36 @@ export default function HistoryDetailPage() {
       {!error && !scan && <p className="text-sm text-[var(--ink-faint)]">Loading…</p>}
 
       {scan && (
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <SensitivityBadge tier={scan.classification} />
-            <span className="font-mono text-xs text-[var(--ink-faint)]">{scan.id}</span>
-            <span className="text-sm text-[var(--ink-muted)]">
-              {scan.scan_type} · {scan.mode} · policy <code>{scan.policy}</code>
-            </span>
-            <span className="ml-auto text-sm text-[var(--ink-faint)]">
-              {new Date(scan.created_at).toLocaleString()}
-            </span>
-          </div>
-
-          {Object.keys(scan.source).length > 0 && (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
-              <p className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-                Source
-              </p>
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-                {Object.entries(scan.source).map(([key, value]) => (
-                  <div key={key} className="contents">
-                    <dt className="text-[var(--ink-muted)]">{key}</dt>
-                    <dd className="font-mono text-xs break-all">
-                      {Array.isArray(value) ? JSON.stringify(value) : String(value)}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          )}
-
-          <div>
-            <p className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-              Matches ({scan.match_count})
-            </p>
-            <MatchesTable matches={scan.matches} />
-          </div>
-        </div>
+        <ScanReportView
+          id={scan.id}
+          scanType={scan.scan_type}
+          mode={scan.mode}
+          policy={scan.policy}
+          classification={scan.classification}
+          source={scan.source}
+          createdAt={scan.created_at}
+          matches={scan.matches}
+          filenamePrefix={`argus-scan-${scan.id}`}
+          extra={
+            Object.keys(scan.source).length > 0 && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                <p className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
+                  Source
+                </p>
+                <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+                  {Object.entries(scan.source).map(([key, value]) => (
+                    <div key={key} className="contents">
+                      <dt className="text-[var(--ink-muted)]">{key}</dt>
+                      <dd className="font-mono text-xs break-all">
+                        {Array.isArray(value) ? JSON.stringify(value) : String(value)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )
+          }
+        />
       )}
     </div>
   )

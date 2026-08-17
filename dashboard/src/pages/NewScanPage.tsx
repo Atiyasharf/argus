@@ -13,8 +13,7 @@ import {
   submitTextScan,
 } from '../api'
 import { POLICIES, type PolicyName, type ScanResult } from '../types'
-import SensitivityBadge from '../components/SensitivityBadge'
-import MatchesTable from '../components/MatchesTable'
+import ScanReportView from '../components/ScanReportView'
 
 type Mode = 'text' | 'file' | 'db' | 's3' | 's3prefix'
 
@@ -36,14 +35,16 @@ const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
 const JOB_POLL_INTERVAL_MS = 800
 const JOB_POLL_TIMEOUT_MS = 120_000
 
-function describeSource(result: ScanResult): string | null {
-  if (result.filename) return result.filename
-  if (result.table) {
-    return `table: ${result.table}${result.rows_scanned !== undefined ? ` (${result.rows_scanned} rows scanned)` : ''}`
-  }
-  if (result.bucket && result.key) return `s3://${result.bucket}/${result.key}`
-  if (result.bucket && result.prefix !== undefined) return `s3://${result.bucket}/${result.prefix}*`
-  return null
+function sourceOf(result: ScanResult): Record<string, unknown> {
+  const source: Record<string, unknown> = {}
+  if (result.filename !== undefined) source.filename = result.filename
+  if (result.table !== undefined) source.table = result.table
+  if (result.columns !== undefined) source.columns = result.columns
+  if (result.rows_scanned !== undefined) source.rows_scanned = result.rows_scanned
+  if (result.bucket !== undefined) source.bucket = result.bucket
+  if (result.key !== undefined) source.key = result.key
+  if (result.prefix !== undefined) source.prefix = result.prefix
+  return source
 }
 
 async function waitForJob(jobId: string, onStatus: (status: string) => void): Promise<ScanResult> {
@@ -159,8 +160,6 @@ export default function NewScanPage() {
       setJobStatus(null)
     }
   }
-
-  const sourceSummary = result ? describeSource(result) : null
 
   return (
     <div className="flex flex-col gap-6">
@@ -354,48 +353,52 @@ export default function NewScanPage() {
       )}
 
       {result && (
-        <div className="flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <SensitivityBadge tier={result.classification} />
-            <span className="text-sm text-[var(--ink-muted)]">
-              {result.matches.length} match{result.matches.length === 1 ? '' : 'es'} · policy{' '}
-              <code>{result.policy}</code>
-              {sourceSummary && <> · {sourceSummary}</>}
-            </span>
-            <Link to={`/scans/${result.scan_id}`} className="ml-auto text-sm text-[var(--accent-ink)] hover:underline">
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[var(--ink)]">Scan report</h2>
+            <Link to={`/scans/${result.scan_id}`} className="text-sm text-[var(--accent-ink)] hover:underline">
               View in history →
             </Link>
           </div>
-
-          {result.scanned_keys && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
-              <p>
-                Scanned {result.scanned_keys.length} object{result.scanned_keys.length === 1 ? '' : 's'}
-                {result.truncated && (
-                  <span className="font-medium text-[var(--tier-confidential)]">
-                    {' '}
-                    · truncated — more objects exist beyond the cap, narrow the prefix to see the rest
-                  </span>
-                )}
-              </p>
-              {result.skipped && result.skipped.length > 0 && (
-                <details className="mt-1">
-                  <summary className="cursor-pointer">
-                    Skipped {result.skipped.length} object{result.skipped.length === 1 ? '' : 's'}
-                  </summary>
-                  <ul className="mt-1 list-disc pl-4">
-                    {result.skipped.map((s) => (
-                      <li key={s.key}>
-                        <code>{s.key}</code>: {s.reason}
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </div>
-          )}
-
-          <MatchesTable matches={result.matches} />
+          <ScanReportView
+            id={result.scan_id}
+            scanType={mode === 's3prefix' ? 's3_prefix' : mode}
+            mode={mode === 's3prefix' || runAsync ? 'async' : 'sync'}
+            policy={result.policy}
+            classification={result.classification}
+            source={sourceOf(result)}
+            matches={result.matches}
+            filenamePrefix={`argus-scan-${result.scan_id}`}
+            extra={
+              result.scanned_keys && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
+                  <p>
+                    Scanned {result.scanned_keys.length} object{result.scanned_keys.length === 1 ? '' : 's'}
+                    {result.truncated && (
+                      <span className="font-medium text-[var(--tier-confidential)]">
+                        {' '}
+                        · truncated — more objects exist beyond the cap, narrow the prefix to see the rest
+                      </span>
+                    )}
+                  </p>
+                  {result.skipped && result.skipped.length > 0 && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer">
+                        Skipped {result.skipped.length} object{result.skipped.length === 1 ? '' : 's'}
+                      </summary>
+                      <ul className="mt-1 list-disc pl-4">
+                        {result.skipped.map((s) => (
+                          <li key={s.key}>
+                            <code>{s.key}</code>: {s.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </div>
+              )
+            }
+          />
         </div>
       )}
     </div>

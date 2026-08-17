@@ -5,7 +5,7 @@ import { POLICIES, type ScanHistorySummary, type Sensitivity } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 import SensitivityMix from '../components/SensitivityMix'
 import ActiveScansPanel from '../components/ActiveScansPanel'
-import { useJobs } from '../hooks/useJobs'
+import { ACTIVE_STATUSES, useJobs } from '../hooks/useJobs'
 
 const TIERS: Sensitivity[] = ['restricted', 'confidential', 'internal', 'public']
 
@@ -16,41 +16,27 @@ function capitalize(s: string): string {
 const eyebrow = 'text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase'
 const card = 'rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-sm'
 
-function StatBar({ total, tierCounts }: { total: number; tierCounts: Record<Sensitivity, number> }) {
-  const stats: Array<{ label: string; value: number; tone?: Sensitivity; caption: string }> = [
-    { label: 'Scans', value: total, caption: 'total recorded' },
-    { label: 'Restricted', value: tierCounts.restricted, tone: 'restricted', caption: `${Math.round((tierCounts.restricted / total) * 100)}% of scans` },
-    { label: 'Confidential', value: tierCounts.confidential, tone: 'confidential', caption: `${Math.round((tierCounts.confidential / total) * 100)}% of scans` },
-    { label: 'Public', value: tierCounts.public, tone: 'public', caption: `${Math.round((tierCounts.public / total) * 100)}% of scans` },
-  ]
+function StatCard({ label, value, tone, caption }: { label: string; value: number; tone?: Sensitivity; caption: string }) {
   return (
-    <div className={`grid grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0 ${card}`}>
-      {stats.map((s) => (
-        <div key={s.label} className="flex flex-col gap-1.5 px-5 py-4">
-          <span className={eyebrow}>{s.label}</span>
-          <span
-            className="text-3xl leading-none font-semibold tabular-nums"
-            style={{ color: s.tone ? `var(--tier-${s.tone})` : 'var(--ink)' }}
-          >
-            {s.value}
-          </span>
-          <span className="text-xs text-[var(--ink-faint)]">{s.caption}</span>
-        </div>
-      ))}
+    <div className={`flex flex-col gap-1.5 p-5 ${card}`}>
+      <span className={eyebrow}>{label}</span>
+      <span
+        className="text-3xl leading-none font-semibold tabular-nums"
+        style={{ color: tone ? `var(--tier-${tone})` : 'var(--ink)' }}
+      >
+        {value}
+      </span>
+      <span className="text-xs text-[var(--ink-faint)]">{caption}</span>
     </div>
   )
 }
 
-function StatBarSkeleton() {
+function StatCardSkeleton() {
   return (
-    <div className={`grid grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0 ${card}`}>
-      {[0, 1, 2, 3].map((i) => (
-        <div key={i} className="flex flex-col gap-2 px-5 py-4">
-          <div className="h-2.5 w-14 animate-pulse rounded bg-[var(--surface-sunken)]" />
-          <div className="h-7 w-10 animate-pulse rounded bg-[var(--surface-sunken)]" />
-          <div className="h-2.5 w-16 animate-pulse rounded bg-[var(--surface-sunken)]" />
-        </div>
-      ))}
+    <div className={`flex flex-col gap-2 p-5 ${card}`}>
+      <div className="h-2.5 w-14 animate-pulse rounded bg-[var(--surface-sunken)]" />
+      <div className="h-7 w-10 animate-pulse rounded bg-[var(--surface-sunken)]" />
+      <div className="h-2.5 w-16 animate-pulse rounded bg-[var(--surface-sunken)]" />
     </div>
   )
 }
@@ -143,6 +129,7 @@ export default function HomePage() {
   )
   const recent = scans?.slice(0, 6) ?? []
   const { jobs } = useJobs(50)
+  const hasJobsPanel = (jobs ?? []).some((j) => ACTIVE_STATUSES.has(j.status) || j.status === 'failure' || j.result?.error)
 
   return (
     <div className="flex flex-col gap-8">
@@ -180,59 +167,91 @@ export default function HomePage() {
         </div>
       )}
 
-      {scans === null && !error && <StatBarSkeleton />}
-      {scans !== null && total === 0 && <EmptyActivityState />}
-      {scans !== null && total > 0 && <StatBar total={total} tierCounts={tierCounts} />}
-
-      {jobs && <ActiveScansPanel jobs={jobs} />}
-
-      {scans !== null && total > 0 && (
-        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.6fr_1fr]">
-          <section className="flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h2 className={eyebrow}>Recent activity</h2>
-              <Link to="/scans" className="text-xs font-medium text-[var(--accent-ink)] hover:underline">
-                View all →
-              </Link>
-            </div>
-            <div className={`overflow-x-auto ${card}`}>
-              <table className="w-full min-w-[480px] border-collapse text-sm">
-                <thead>
-                  <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-                    <th className="px-4 py-2.5">When</th>
-                    <th className="px-4 py-2.5">Type</th>
-                    <th className="px-4 py-2.5">Matches</th>
-                    <th className="px-4 py-2.5">Classification</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recent.map((row) => (
-                    <tr
-                      key={row.id}
-                      className="border-t border-[var(--border)] transition-colors hover:bg-[var(--surface-sunken)]"
-                    >
-                      <td className="px-4 py-3">
-                        <Link to={`/scans/${row.id}`} className="text-[var(--accent-ink)] hover:underline">
-                          {new Date(row.created_at).toLocaleString()}
-                        </Link>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs">{row.scan_type}</td>
-                      <td className="px-4 py-3 tabular-nums">{row.match_count}</td>
-                      <td className="px-4 py-3">
-                        <SensitivityBadge tier={row.classification} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <div className="flex flex-col gap-5">
-            <SensitivityMix total={total} tierCounts={tierCounts} />
-            <QuickStart />
+      {scans === null && !error && (
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
+          {[0, 1, 2, 3].map((i) => (
+            <StatCardSkeleton key={i} />
+          ))}
+          <div className="sm:col-span-2">
+            <StatCardSkeleton />
           </div>
         </div>
+      )}
+      {scans !== null && total === 0 && <EmptyActivityState />}
+
+      {scans !== null && total > 0 && (
+        <>
+          <div className="grid grid-cols-1 items-start gap-5 sm:grid-cols-3">
+            <StatCard label="Scans" value={total} caption="total recorded" />
+            <StatCard
+              label="Restricted"
+              value={tierCounts.restricted}
+              tone="restricted"
+              caption={`${Math.round((tierCounts.restricted / total) * 100)}% of scans`}
+            />
+            <StatCard
+              label="Confidential"
+              value={tierCounts.confidential}
+              tone="confidential"
+              caption={`${Math.round((tierCounts.confidential / total) * 100)}% of scans`}
+            />
+            <StatCard
+              label="Public"
+              value={tierCounts.public}
+              tone="public"
+              caption={`${Math.round((tierCounts.public / total) * 100)}% of scans`}
+            />
+            <div className="sm:col-span-2">
+              <SensitivityMix total={total} tierCounts={tierCounts} size={140} thickness={18} />
+            </div>
+          </div>
+
+          <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
+            {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} />}
+
+            <section className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className={eyebrow}>Recent activity</h2>
+                <Link to="/scans" className="text-xs font-medium text-[var(--accent-ink)] hover:underline">
+                  View all →
+                </Link>
+              </div>
+              <div className={`overflow-x-auto ${card}`}>
+                <table className="w-full min-w-[480px] border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
+                      <th className="px-4 py-2.5">When</th>
+                      <th className="px-4 py-2.5">Type</th>
+                      <th className="px-4 py-2.5">Matches</th>
+                      <th className="px-4 py-2.5">Classification</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recent.map((row) => (
+                      <tr
+                        key={row.id}
+                        className="border-t border-[var(--border)] transition-colors hover:bg-[var(--surface-sunken)]"
+                      >
+                        <td className="px-4 py-3">
+                          <Link to={`/scans/${row.id}`} className="text-[var(--accent-ink)] hover:underline">
+                            {new Date(row.created_at).toLocaleString()}
+                          </Link>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs">{row.scan_type}</td>
+                        <td className="px-4 py-3 tabular-nums">{row.match_count}</td>
+                        <td className="px-4 py-3">
+                          <SensitivityBadge tier={row.classification} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <QuickStart />
+        </>
       )}
 
       {scans !== null && total === 0 && !error && (

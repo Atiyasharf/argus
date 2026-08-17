@@ -1,9 +1,136 @@
-import type { ScanHistorySummary, Sensitivity } from '../types'
+import type { Confidence, ScanHistorySummary, Sensitivity } from '../types'
 
 const TIERS: Sensitivity[] = ['restricted', 'confidential', 'internal', 'public']
 
 function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
+export interface ReportMatch {
+  type: string
+  text?: string
+  start: number
+  end: number
+  confidence: Confidence
+  sensitivity: Sensitivity
+  column?: string
+  row?: number
+  key?: string
+}
+
+export interface SingleScanReport {
+  id: string
+  scanType: string
+  mode: string
+  policy: string
+  classification: Sensitivity
+  source: Record<string, unknown>
+  createdAt?: string
+  matches: ReportMatch[]
+}
+
+export function describeReportSource(source: Record<string, unknown>): string {
+  if (typeof source.filename === 'string') return source.filename
+  if (typeof source.bucket === 'string' && typeof source.key === 'string') return `s3://${source.bucket}/${source.key}`
+  if (typeof source.bucket === 'string' && typeof source.prefix === 'string') return `s3://${source.bucket}/${source.prefix}*`
+  if (typeof source.table === 'string') return String(source.table)
+  return '—'
+}
+
+function matchLocation(m: ReportMatch): string {
+  if (m.column !== undefined) return `${m.column} · row ${m.row}`
+  if (m.key !== undefined) return m.key
+  return '—'
+}
+
+function matchDetailRow(m: ReportMatch): string[] {
+  return [m.type, m.text ?? '—', `${m.start}–${m.end}`, matchLocation(m), m.confidence, m.sensitivity]
+}
+
+const MATCH_HEAD = ['Type', 'Value', 'Span', 'Location', 'Confidence', 'Sensitivity']
+
+function tierCountsOfMatches(matches: ReportMatch[]): Record<Sensitivity, number> {
+  return TIERS.reduce(
+    (acc, tier) => {
+      acc[tier] = matches.filter((m) => m.sensitivity === tier).length
+      return acc
+    },
+    {} as Record<Sensitivity, number>,
+  )
+}
+
+export function exportSingleScanCsv(scan: SingleScanReport, filenamePrefix = 'argus-scan-report') {
+  const tierCounts = tierCountsOfMatches(scan.matches)
+
+  let csv = 'Scan report\r\n'
+  csv += csvRow(['Scan ID', scan.id])
+  csv += csvRow(['Type', scan.scanType])
+  csv += csvRow(['Mode', scan.mode])
+  csv += csvRow(['Policy', scan.policy])
+  csv += csvRow(['Source', describeReportSource(scan.source)])
+  csv += csvRow(['Classification', capitalize(scan.classification)])
+  if (scan.createdAt) csv += csvRow(['Date', new Date(scan.createdAt).toLocaleString()])
+  csv += csvRow(['Total matches', String(scan.matches.length)])
+  csv += '\r\n'
+
+  csv += 'Matches by sensitivity\r\n'
+  csv += csvRow(['Tier', 'Count'])
+  for (const tier of TIERS) csv += csvRow([capitalize(tier), String(tierCounts[tier])])
+  csv += '\r\n'
+
+  csv += 'Matches\r\n'
+  csv += csvRow(MATCH_HEAD)
+  for (const m of scan.matches) csv += csvRow(matchDetailRow(m))
+
+  triggerDownload(`${filenamePrefix}.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+}
+
+// Lazy-loaded for the same reason as exportScansPdf below - jsPDF's transitive
+// deps only need to be downloaded by visitors who actually export a PDF.
+export async function exportSingleScanPdf(scan: SingleScanReport, filenamePrefix = 'argus-scan-report') {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')])
+
+  const tierCounts = tierCountsOfMatches(scan.matches)
+
+  const doc = new jsPDF()
+  doc.setFontSize(16)
+  doc.text('Argus — Scan Report', 14, 18)
+  doc.setFontSize(10)
+  doc.setTextColor(120)
+  doc.text(
+    `${scan.createdAt ? new Date(scan.createdAt).toLocaleString() : new Date().toLocaleString()} · ${describeReportSource(scan.source)}`,
+    14,
+    25,
+  )
+  doc.setTextColor(0)
+
+  autoTable(doc, {
+    startY: 32,
+    body: [
+      ['Scan ID', scan.id],
+      ['Type', scan.scanType],
+      ['Mode', scan.mode],
+      ['Policy', scan.policy],
+      ['Classification', capitalize(scan.classification)],
+      ...TIERS.filter((t) => tierCounts[t] > 0).map((t) => [`${capitalize(t)} matches`, String(tierCounts[t])]),
+      ['Total matches', String(scan.matches.length)],
+    ],
+    theme: 'plain',
+    styles: { fontSize: 9 },
+  })
+
+  const summaryY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY
+
+  autoTable(doc, {
+    startY: summaryY + 8,
+    head: [MATCH_HEAD],
+    body: scan.matches.map(matchDetailRow),
+    theme: 'striped',
+    headStyles: { fillColor: [15, 107, 60] },
+    styles: { fontSize: 8 },
+  })
+
+  doc.save(`${filenamePrefix}.pdf`)
 }
 
 function summarizeSource(row: ScanHistorySummary): string {
