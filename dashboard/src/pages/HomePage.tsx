@@ -203,7 +203,7 @@ export default function HomePage() {
             />
           </div>
 
-          <SensitivityMix total={total} tierCounts={tierCounts} size={140} thickness={18} />
+          <SensitivityMix total={total} tierCounts={tierCounts} />
 
           <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
             {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} />}
