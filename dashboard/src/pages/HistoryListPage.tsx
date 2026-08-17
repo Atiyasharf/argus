@@ -4,6 +4,7 @@ import { ApiError, listScans } from '../api'
 import type { ScanHistorySummary, ScanType } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 import ExportButtons from '../components/ExportButtons'
+import RowExportButtons from '../components/RowExportButtons'
 
 const SCAN_TYPES: Array<ScanType | 'all'> = ['all', 'text', 'file', 'db', 's3', 's3_prefix']
 
@@ -77,12 +78,14 @@ export default function HistoryListPage() {
             <thead>
               <tr className="bg-[var(--surface-sunken)] text-left text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
                 <th className="px-3 py-2">When</th>
+                <th className="px-3 py-2">Scan ID</th>
                 <th className="px-3 py-2">Type</th>
                 <th className="px-3 py-2">Mode</th>
                 <th className="px-3 py-2">Source</th>
                 <th className="px-3 py-2">Policy</th>
                 <th className="px-3 py-2">Matches</th>
                 <th className="px-3 py-2">Classification</th>
+                <th className="px-3 py-2">Report</th>
               </tr>
             </thead>
             <tbody>
@@ -93,6 +96,15 @@ export default function HistoryListPage() {
                       {new Date(row.created_at).toLocaleString()}
                     </Link>
                   </td>
+                  <td className="px-3 py-2">
+                    <Link
+                      to={`/scans/${row.id}`}
+                      title={row.id}
+                      className="font-mono text-xs text-[var(--accent-ink)] hover:underline"
+                    >
+                      {row.id.slice(0, 8)}…
+                    </Link>
+                  </td>
                   <td className="px-3 py-2 font-mono text-xs">{row.scan_type}</td>
                   <td className="px-3 py-2 text-[var(--ink-muted)]">{row.mode}</td>
                   <td className="px-3 py-2 text-[var(--ink-muted)]">{summarizeSource(row)}</td>
@@ -100,6 +112,9 @@ export default function HistoryListPage() {
                   <td className="px-3 py-2 tabular-nums">{row.match_count}</td>
                   <td className="px-3 py-2">
                     <SensitivityBadge tier={row.classification} />
+                  </td>
+                  <td className="px-3 py-2">
+                    <RowExportButtons scan={row} />
                   </td>
                 </tr>
               ))}
