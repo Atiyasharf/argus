@@ -78,15 +78,33 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-full flex-col md:flex-row">
-      <div className="flex flex-col justify-between gap-10 bg-[var(--surface-sunken)] px-10 py-10 md:w-[42%] md:px-14">
-        <div className="flex items-center gap-3">
+      <div className="relative flex flex-col justify-between gap-10 overflow-hidden bg-[var(--surface-sunken)] px-10 py-10 md:w-[42%] md:px-14">
+        <style>{`
+          @keyframes argus-login-sweep {
+            0% { transform: translateY(-100%); }
+            100% { transform: translateY(400%); }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .argus-login-sweep { animation: none !important; }
+          }
+        `}</style>
+        <div
+          aria-hidden="true"
+          className="argus-login-sweep pointer-events-none absolute inset-x-0 top-0 h-32"
+          style={{
+            background: 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, transparent), transparent)',
+            animation: 'argus-login-sweep 6s linear infinite',
+          }}
+        />
+
+        <div className="relative z-10 flex items-center gap-3">
           <ArgusLogo size={38} />
           <span className="font-mono text-base font-bold tracking-[0.16em] text-[var(--ink)]">ARGUS</span>
         </div>
-        <h1 className="max-w-sm text-3xl leading-tight font-semibold tracking-tight text-[var(--ink)]">
+        <h1 className="relative z-10 max-w-sm text-3xl leading-tight font-semibold tracking-tight text-[var(--ink)]">
           Find sensitive data before someone else does.
         </h1>
-        <p className="max-w-sm text-sm text-[var(--ink-faint)]">
+        <p className="relative z-10 max-w-sm text-sm text-[var(--ink-faint)]">
           Scans text, files, databases, and cloud storage for CNIC, IBAN, NTN, and other sensitive Pakistani
           data, and classifies what it finds.
         </p>
