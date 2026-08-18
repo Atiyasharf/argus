@@ -108,3 +108,46 @@ export interface CustomPattern {
   enabled: boolean
   created_at: string
 }
+
+/** A recurring scan config (api/schedules.py) - fires on `interval_minutes`
+ * via a Celery Beat poll, showing up as a normal job/history row each time
+ * (see last_job_id). `config` holds the non-secret per-type fields (bucket/
+ * key, bucket/prefix/max_objects, table/columns/limit); a db schedule's DSN
+ * and a file schedule's uploaded bytes are never returned by the API - the
+ * dashboard only ever writes them once, at creation. `last_run_status` means
+ * "did the enqueue succeed", not "did the scan succeed" - check last_job_id
+ * on the Jobs/History pages for the actual outcome. */
+export type ScheduleScanType = 'db' | 's3' | 's3_prefix' | 'file'
+
+export interface ScheduledScan {
+  id: string
+  scan_type: ScheduleScanType
+  policy: string
+  interval_minutes: number
+  enabled: boolean
+  config: Record<string, unknown>
+  filename: string | null
+  last_run_at: string | null
+  last_run_status: 'enqueued' | 'error' | null
+  last_run_error: string | null
+  last_job_id: string | null
+  next_run_at: string
+  created_at: string
+}
+
+/** "session" = a real logged-in user (api/sessions.py); "api_key" =
+ * authenticated via the legacy shared X-API-Key; "open" = no user account
+ * exists on this deployment yet, so nothing is required at all (see
+ * api/auth.py's require_auth). */
+export type AuthMethod = 'session' | 'api_key' | 'open'
+
+export interface Me {
+  email: string | null
+  auth_method: AuthMethod
+}
+
+export interface User {
+  id: string
+  email: string
+  created_at: string
+}

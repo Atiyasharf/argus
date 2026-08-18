@@ -2,10 +2,13 @@ import type {
   CustomPattern,
   JobStatusResult,
   JobSummary,
+  Me,
   ScanHistoryDetail,
   ScanHistorySummary,
   ScanResult,
   ScanType,
+  ScheduledScan,
+  User,
 } from './types'
 
 const BASE = '/api'
@@ -46,7 +49,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const apiKey = getApiKey()
   if (apiKey) headers.set('X-API-Key', apiKey)
 
-  const response = await fetch(`${BASE}${path}`, { ...init, headers })
+  const response = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'include' })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
@@ -205,4 +208,87 @@ export function updatePattern(
 
 export function deletePattern(id: string): Promise<{ deleted: boolean; id: string }> {
   return request<{ deleted: boolean; id: string }>(`/patterns/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function listSchedules(): Promise<ScheduledScan[]> {
+  return request<{ schedules: ScheduledScan[] }>('/schedules').then((body) => body.schedules)
+}
+
+export function createSchedule(params: {
+  scanType: 'db' | 's3' | 's3_prefix'
+  policy: string
+  intervalMinutes: number
+  bucket?: string
+  key?: string
+  prefix?: string
+  maxObjects?: number
+  dsn?: string
+  table?: string
+  columns?: string[]
+  limit?: number
+}): Promise<ScheduledScan> {
+  return request<ScheduledScan>('/schedules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scan_type: params.scanType,
+      policy: params.policy,
+      interval_minutes: params.intervalMinutes,
+      bucket: params.bucket,
+      key: params.key,
+      prefix: params.prefix,
+      max_objects: params.maxObjects,
+      dsn: params.dsn,
+      table: params.table,
+      columns: params.columns && params.columns.length > 0 ? params.columns : undefined,
+      limit: params.limit,
+    }),
+  })
+}
+
+export function createFileSchedule(file: File, policy: string, intervalMinutes: number): Promise<ScheduledScan> {
+  const formData = new FormData()
+  formData.append('file', file)
+  formData.append('policy', policy)
+  formData.append('interval_minutes', String(intervalMinutes))
+  return request<ScheduledScan>('/schedules/file', { method: 'POST', body: formData })
+}
+
+export function updateSchedule(
+  id: string,
+  updates: { enabled?: boolean; interval_minutes?: number },
+): Promise<ScheduledScan> {
+  return request<ScheduledScan>(`/schedules/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+}
+
+export function deleteSchedule(id: string): Promise<{ deleted: boolean; id: string }> {
+  return request<{ deleted: boolean; id: string }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function getMe(): Promise<Me> {
+  return request<Me>('/auth/me')
+}
+
+export function login(email: string, password: string, rememberMe: boolean): Promise<User> {
+  return request<User>('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, remember_me: rememberMe }),
+  })
+}
+
+export function logout(): Promise<{ logged_out: boolean }> {
+  return request<{ logged_out: boolean }>('/auth/logout', { method: 'POST' })
+}
+
+export function register(email: string, password: string): Promise<User> {
+  return request<User>('/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
 }

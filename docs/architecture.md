@@ -735,6 +735,77 @@ caught an expected error internally (`status: success` with an `"error"` key in 
   that always 400s is worse than no button. Clicking it re-fetches the job list immediately so the new job
   appears (and resumes polling) without waiting for the next 3s tick.
 
+## Scheduled scans (`api/schedules.py`, `api/crypto.py`)
+
+A database table, S3 object, S3 prefix, or uploaded file can be set to rescan itself automatically on a
+repeating interval, instead of a human resubmitting it each time. This is a passive scheduler only — it
+never sends an alert or notification of any kind, it only causes a normal background scan to fire on a
+timer.
+
+- **One static Celery Beat entry, not one per schedule.** `celery_app.conf.beat_schedule` (`api/tasks.py`)
+  has exactly one entry, `argus.poll_scheduled_scans`, firing every 60s. Beat itself never touches
+  Postgres or decrypts anything — it only enqueues that one task on a timer; the actual work happens in a
+  `worker` process that consumes it, same as any other Celery task. This is why the new `beat` compose
+  service only needs `REDIS_URL` (the broker) and not `DATABASE_URL`/`SCHEDULE_ENCRYPTION_KEY` — see
+  [Deployment](#deployment-deploy) below. `beat` must stay a singleton: a second replica would
+  independently enqueue the same poll on its own timer, multiplying firings.
+- **`poll_scheduled_scans_task` (in `api/tasks.py`) does the real work.** For each row where
+  `enabled AND next_run_at <= now()`: atomically claim it (`schedules.claim_schedule`, an
+  `UPDATE ... WHERE id = $1 AND next_run_at <= now() RETURNING *` that advances `next_run_at` and
+  `last_run_at` in the same statement it checks "still due"), then call the *same* `scan_x_task.delay(...)`
+  + `jobs.record_job(...)` pair the manual async endpoints in `api/main.py` already use. A scheduled
+  firing is therefore indistinguishable from a manually-submitted async scan on the Jobs/History pages —
+  there's no separate "schedule run log" to build or keep in sync. The atomic claim means an overlapping
+  poll cycle (this task ran long, or the row was already grabbed) simply finds nothing to claim and skips
+  it, rather than double-firing.
+- **`next_run_at` is recomputed after firing, not on a fixed grid.** `now() + interval_minutes` at claim
+  time, not `created_at + n * interval_minutes`. A fixed grid would let a worker outage accumulate a
+  backlog of missed slots and then fire all of them back-to-back the moment the worker returns — a
+  "catch-up storm" this passive tool has no reason to produce. Recomputing from `now()` is self-healing:
+  downtime just shifts the whole future schedule later instead of compressing missed runs into a burst.
+  Re-enabling a paused schedule follows the same rule (`api/schedules.py::update_schedule`) — resuming
+  recomputes `next_run_at` from that moment, so a schedule paused for a week doesn't immediately fire a
+  backlog on resume either.
+- **`last_run_status`/`last_run_error`/`last_job_id` describe the *enqueue*, not the scan's outcome.** A
+  row saying `"enqueued"` means the poll successfully called `.delay()` and `jobs.record_job` — whether
+  the scan itself then succeeded or failed is, deliberately, tracked nowhere else but the normal
+  Jobs/History flow (`last_job_id` links straight to it). This mirrors `api/jobs.py`'s own
+  "status lives in exactly one place" principle (see [Job tracking](#job-tracking-apijobspy)) rather than
+  introducing a second, potentially-drifting status field.
+- **Scheduling a database scan is the one deliberate exception to "a DSN is never persisted anywhere".**
+  Every other DSN handling path in this project (sync `/scan/db`, async `/scan/db/async`, `scan_history`,
+  `jobs.source`) never writes a connection string to disk at all — see [Job retry](#job-retry) and
+  [Scan history](#scan-history-apihistorypy). A schedule has to be replayed without a human resupplying
+  it, so `scheduled_scans.dsn_encrypted` stores it, but only encrypted at rest via `api/crypto.py`
+  (`cryptography`'s `Fernet`, a `SCHEDULE_ENCRYPTION_KEY` env var read dynamically off `api.config` the
+  same way `api/auth.py` reads `API_KEY`, so tests can monkeypatch it). `SCHEDULE_ENCRYPTION_KEY` is unset
+  by default; creating a `db`-type schedule then fails with a clear 400 explaining how to generate one,
+  rather than either silently storing the DSN in plaintext or crashing on first use. S3/S3-prefix/file
+  schedules are unaffected either way — S3 needs no credentials at all (server-side config, same as a
+  normal S3 scan) and a file schedule's uploaded bytes aren't secret, just stored (as `BYTEA`) so the same
+  file can be rescanned each interval.
+- **Public API responses never include the secret/blob columns at all** — `GET /schedules`,
+  `GET /schedules/{id}`, and the create/update responses select an explicit column list
+  (`_PUBLIC_COLUMNS` in `api/schedules.py`) that excludes `dsn_encrypted` and `file_content` outright,
+  rather than fetching everything and filtering afterward. `filename` is included despite living next to
+  the blob columns, since it isn't secret and the dashboard needs it to show which file a `file`-type
+  schedule rescans. Only `schedules.claim_schedule` (called exclusively by the firing logic above) ever
+  selects the secret/blob columns, via `RETURNING *`.
+- **`POST /schedules` (JSON, `db`/`s3`/`s3_prefix`) and `POST /schedules/file` (multipart) are two
+  endpoints, not one Form-based one**, deliberately mirroring the existing split between `/scan/db`-style
+  JSON-body endpoints and `/scan/file`-style `UploadFile` endpoints elsewhere in `api/main.py` — this keeps
+  Pydantic's validation/type-coercion (e.g. `columns: Optional[List[str]]`, `limit: int = Field(gt=0)`)
+  instead of hand-parsing `Form()` strings just to accommodate the one type that needs a file upload.
+- **`interval_minutes` has a server-side floor of 5** — mainly a guard against a typo (e.g. seconds
+  entered where minutes were meant) hammering a source unintentionally; nothing could fire more often than
+  the 60s poll interval anyway. `PATCH /schedules/{id}` only accepts `enabled`/`interval_minutes` —
+  changing the underlying source means delete-and-recreate, kept deliberately narrow rather than
+  re-validating/re-encrypting an in-place config edit.
+- **Live-verified against the real Docker stack** (not just the unit/integration test suite): created a
+  real schedule, backdated its `next_run_at` to force it due, observed Celery Beat's log send the poll
+  task within one 60s tick, confirmed the resulting job in `GET /jobs` and its `last_job_id` linkage, and
+  confirmed a second consecutive poll tick did not re-fire it.
+
 ## Scan history (`api/history.py`)
 
 Every scan — sync or async, any source type — writes a row to a `scan_history` table in Postgres:
@@ -787,10 +858,26 @@ their result dict.
 A React 19 + TypeScript + Tailwind v4 admin UI, built with Vite and routed client-side with
 `react-router` (v8 - note the package is `react-router`, not `react-router-dom`; the two merged as of
 v7→v8, and using `react-router-dom` at the time this was built pulled in a range of packages with a known
-CVE). Four views:
+CVE).
 
-- **New scan** (`/`) — a five-way tab (Text / File / Database / S3 / S3 Prefix), pick a policy pack,
-  submit.
+**Visual design (2026-08-13 redesign, several follow-up passes since)**: a persistent left sidebar
+(`Sidebar.tsx`, replacing an earlier top nav bar) with a purpose-built "Aperture" logo mark
+(`ArgusLogo.tsx`, nested `<div>`s - a circle, an inset ring, a center dot, two cutout bars - not an image
+asset), IBM Plex Sans/Mono typography, and a manual light/dark theme toggle (`ThemeToggle.tsx`, backed by
+`localStorage` and a `data-theme` attribute on `<html>` that out-specificities the OS-preference media
+query in both directions) in addition to following the OS preference by default. Every color/spacing
+token lives in `dashboard/src/index.css` as CSS custom properties, so the whole visual system is one file
+to retheme. `Home` (`/`) is the landing page: a stats row (total scans + a tile per sensitivity tier), a
+"Sensitivity mix" card (a proportional segmented bar, not a chart - matches a supplied design reference's
+actual treatment more closely than an earlier donut-chart attempt did), an "Active scans" panel
+(currently running/recently-failed jobs, pulled via the same `useJobs` hook `JobsPage` uses), and recent
+activity. Below are the original core views plus what's been added since:
+
+- **New scan** (`/scan`) — a five-way tab (Text / File / Database / S3 / S3 Prefix), pick a policy pack,
+  submit. Every completed scan renders as a self-contained "report" (`ScanReportView.tsx` - classification
+  badge, source/policy summary, a sensitivity-tier breakdown, the full match table, and its own CSV/PDF
+  download) - the same component reused on the History detail page below, since both show the identical
+  shape of data.
   - **Text** always runs synchronously (`POST /scan`) - no async endpoint exists for it, since it's pure
     regex with no I/O to hide behind a queue.
   - **File / Database / S3** default to the *synchronous* endpoints and render the result inline, but each
@@ -812,8 +899,12 @@ CVE). Four views:
   - The **S3** tabs only need `bucket`/`key` (or `bucket`/`prefix`) - no credentials ever pass through the
     browser at all, since S3 auth is server-side config (see [Connectors](#connectors-engineconnectors)
     above).
-- **Jobs** (`/jobs`) — every background job ever submitted (`GET /jobs`), newest first: submitted time,
-  type, source, policy, a status pill (pending / started / success / failure), and, once resolved, either
+- **Jobs** (`/jobs`) — every background job ever submitted (`GET /jobs`, including one fired by a
+  [schedule](#scheduled-scans-apischedulespy-apicryptopy) - indistinguishable from a manual submission
+  here), newest first, rendered as a per-job card rather than a table (restyled 2026-08-17 to match a
+  supplied design reference's "Jobs in flight" treatment, since no dedicated Jobs-list mockup existed to
+  follow literally): submitted time, type, source, policy, a status pill (pending / started / success /
+  failure), and, once resolved, either
   the classification + match count (linking through to that job's `/scans/:id`, since `scan_id == job_id`)
   or the caught error. Polls the whole list every 3s, but only while at least one listed job is still
   pending/started - stops automatically once everything's terminal, so an idle Jobs tab with nothing
@@ -830,7 +921,25 @@ CVE). Four views:
   something that was never sent to it. A **Delete scan** button calls `DELETE /scans/{id}`, gated behind a
   native `window.confirm()` prompt since the deletion is irreversible; on success it navigates back to
   `/scans`, and a failed delete surfaces through the same inline error banner the page already uses for a
-  failed load.
+  failed load. Also shows the same `ScanReportView` the New Scan page uses (see above).
+- **Reports** (`/reports`) — a type filter, a sensitivity-mix breakdown across everything matching it, and
+  bulk CSV/PDF export (`lib/reportExport.ts`: CSV is one file with a Summary section then a blank line
+  then a Detail section, Excel-openable; PDF via a *dynamically imported* `jsPDF`/`jspdf-autotable` -
+  moved off a static import specifically because it pulled in `html2canvas`/`dompurify` and pushed the
+  main bundle over Vite's 500kB warning threshold, so only a visitor who actually clicks "Export PDF" pays
+  for it). The same export button pair also lives on the History page. Every row in both History and
+  Reports additionally has its own CSV/PDF download (`RowExportButtons.tsx`) that fetches that one scan's
+  full detail on click and reuses the same single-scan export path `ScanReportView` uses - a scan's report
+  can be downloaded without opening it first.
+- **Custom patterns** (`/patterns`) — add/list/edit/enable-disable/delete a user-defined regex detector,
+  with a live client-side (JavaScript-regex) preview against sample text for instant feedback, flagging
+  lookahead/lookbehind/backreference usage since the real server-side engine (RE2) doesn't support them -
+  see [Custom patterns](#custom-patterns-enginedetectorscustompy) below for why.
+- **Scheduled scans** (`/schedules`) — create/list/pause-resume/delete a recurring scan config (see
+  [Scheduled scans](#scheduled-scans-apischedulespy-apicryptopy) above), reusing New Scan's per-source-type
+  field layout for the create form. A database schedule's connection-string help text is deliberately
+  different from New Scan's ("never saved") copy, since it becomes actively false in this one context -
+  replaced with accurate at-rest-encryption copy explaining `SCHEDULE_ENCRYPTION_KEY`.
 
 **How it talks to the API**: every request goes through `/api/...`, not directly to port 8000. In the
 built container, `nginx.conf` proxies `/api/` to `http://api:8000/` (stripping the prefix) and falls back
@@ -866,13 +975,19 @@ compose stack.
 
 ## Deployment (`deploy/`)
 
-`docker-compose.dev.yml` runs five services, all sharing one Postgres and one Redis:
+`docker-compose.dev.yml` runs six services, all sharing one Postgres and one Redis:
 
 - **`api`** — `api.Dockerfile`, port 8000, runs `uvicorn api.main:app`. Installs `tesseract-ocr` via
   `apt-get` before the Python dependencies - the actual OCR engine the `.png` connector needs at runtime
-  (`pytesseract` is a pip-installed wrapper around this CLI binary, not an OCR engine itself).
+  (`pytesseract` is a pip-installed wrapper around this CLI binary, not an OCR engine itself). Needs
+  `SCHEDULE_ENCRYPTION_KEY` set (see [Scheduled scans](#scheduled-scans-apischedulespy-apicryptopy)) for
+  `db`-type schedule creation to work — encryption happens synchronously in this process.
 - **`worker`** — the *same image* as `api` (same `api.Dockerfile`, same `tesseract-ocr` install), just
-  runs `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync.
+  runs `celery -A api.tasks worker` instead. No second Dockerfile to keep in sync. Also needs
+  `SCHEDULE_ENCRYPTION_KEY` — this is the process that decrypts a scheduled DB scan's DSN when firing it.
+- **`beat`** — same image as `worker` again, runs `celery -A api.tasks beat` instead. Only needs
+  `REDIS_URL` (see [Scheduled scans](#scheduled-scans-apischedulespy-apicryptopy) for why it doesn't need
+  Postgres or the encryption key). Must stay at exactly one replica.
 - **`dashboard`** — `dashboard/Dockerfile` (multi-stage: `node` build, `nginx` serve), port 3000 (mapped
   to nginx's port 80 inside the container).
 - **`postgres`** (16-alpine, port 5432) — both Argus's own metadata store (the `scan_history` table) and,
@@ -894,9 +1009,11 @@ dynamic linking). `make check-licenses` runs a script that inspects every instal
 present, or if `AGPL` appears at all. This is why `asyncpg` (Apache-2.0) was chosen over `psycopg`
 (LGPL) for the Postgres driver, even though LGPL would have passed the check too. `boto3`, `celery`,
 `redis` (the Python client), `openpyxl` (`.xlsx`), `python-docx` (`.docx`), `pypdf` (`.pdf`), `Pillow`
-(image handling), `pytesseract` (the OCR wrapper for `.png`), and `google-re2` (the ReDoS-safe engine
-behind [custom patterns](#custom-patterns-enginedetectorscustompy)) are Apache-2.0/BSD-3/MIT/MIT/MIT/
-BSD-3/MIT-CMU/Apache-2.0/BSD-3 respectively and all clear the same gate. `.doc`/`.xls` (the legacy
+(image handling), `pytesseract` (the OCR wrapper for `.png`), `google-re2` (the ReDoS-safe engine
+behind [custom patterns](#custom-patterns-enginedetectorscustompy)), and `cryptography` (the `Fernet`
+symmetric encryption behind [scheduled DB-scan DSNs](#scheduled-scans-apischedulespy-apicryptopy)) are
+Apache-2.0/BSD-3/MIT/MIT/MIT/BSD-3/MIT-CMU/Apache-2.0/BSD-3/Apache-2.0-or-BSD-3 respectively and all
+clear the same gate. `.doc`/`.xls` (the legacy
 Word/Excel binary formats) are deliberately unsupported partly *because* of this gate - the realistic
 library options for reading them pull in GPL-licensed tooling in places, which this project can't ship.
 

@@ -34,7 +34,13 @@ export default function ActiveScansPanel({ jobs }: { jobs: JobSummary[] }) {
             key={job.job_id}
             className="flex items-center gap-3 rounded-lg border border-[var(--border)] px-3.5 py-2.5 text-sm"
           >
-            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full" style={{ background: 'var(--accent)' }} />
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span
+                className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75"
+                style={{ background: 'var(--accent)' }}
+              />
+              <span className="relative inline-flex h-2 w-2 rounded-full" style={{ background: 'var(--accent)' }} />
+            </span>
             <span className="font-mono text-xs text-[var(--ink-muted)]">{job.scan_type}</span>
             <span className="flex-1 truncate text-[var(--ink-muted)]">{summarizeSource(job)}</span>
             <span className="text-xs font-medium text-[var(--accent-ink)] capitalize">{job.status}</span>

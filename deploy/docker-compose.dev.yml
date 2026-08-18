@@ -11,6 +11,11 @@ services:
       # API_KEY: change-me   # uncomment + set to gate the API behind a shared
       #                        key (see api/auth.py); the dashboard's NavBar
       #                        has a matching field. Unset = auth disabled.
+      # SCHEDULE_ENCRYPTION_KEY: change-me   # uncomment + set to enable
+      #   'db'-type scheduled scans (see api/crypto.py) - generate one with:
+      #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+      #   Must match the `worker` service's value below. Unset = db schedules
+      #   are rejected with a clear error; s3/s3_prefix/file schedules still work.
     depends_on:
       postgres:
         condition: service_healthy
@@ -29,9 +34,33 @@ services:
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus
       REDIS_URL: redis://redis:6379/0
+      # SCHEDULE_ENCRYPTION_KEY: change-me   # must match the `api` service's
+      #   value above - this is the process that decrypts a scheduled db
+      #   scan's DSN when firing it (see api/tasks.py's poll_scheduled_scans).
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ../engine:/app/engine
+      - ../api:/app/api
+      - ../policies:/app/policies
+
+  beat:
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+    command: celery -A api.tasks beat --loglevel=info
+    environment:
+      # Beat only enqueues argus.poll_scheduled_scans on a timer (see
+      # api/tasks.py's celery_app.conf.beat_schedule) - it never executes a
+      # task body itself, so it needs the broker but not Postgres or the
+      # encryption key; the `worker` process does the real work. Keep this
+      # service at exactly one replica - a second `beat` would double-enqueue
+      # the poll on its own independent timer.
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
       redis:
         condition: service_healthy
     volumes:
@@ -49,6 +78,14 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    # Default max_connections (100) has been hit twice by this project's own
+    # test suite (not real app load) - api/tests/ opens a short-lived
+    # connection pool per asyncio.run()-per-test call across ~380 tests, and
+    # Postgres doesn't always release a closed connection's slot instantly.
+    # Raised well above what this dev-only suite needs rather than clamping
+    # the app's own pool size (api/db.py's min_size=1/max_size=10 is sized
+    # for real request concurrency, not test-suite churn).
+    command: postgres -c max_connections=300
     environment:
       POSTGRES_USER: argus
       POSTGRES_PASSWORD: argus

@@ -21,8 +21,20 @@ export default function ArgusLogo({ size = 32, className }: { size?: number; cla
         flexShrink: 0,
       }}
     >
+      <style>{`
+        @keyframes argus-logo-eye {
+          0%, 100% { transform: translateX(0); }
+          10%, 40% { transform: translateX(-65%); }
+          50% { transform: translateX(0); }
+          60%, 90% { transform: translateX(65%); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .argus-logo-eye { animation: none !important; }
+        }
+      `}</style>
       <div style={{ position: 'absolute', inset: ring, borderRadius: '9999px', background: 'var(--surface)' }} />
       <div
+        className="argus-logo-eye"
         style={{
           position: 'absolute',
           inset: 0,
@@ -31,6 +43,7 @@ export default function ArgusLogo({ size = 32, className }: { size?: number; cla
           height: dot,
           borderRadius: '9999px',
           background: 'var(--accent)',
+          animation: 'argus-logo-eye 6s ease-in-out infinite',
         }}
       />
       <div style={{ position: 'absolute', left: 0, right: 0, top: barOffset, height: bar, background: 'var(--surface)' }} />

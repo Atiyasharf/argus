@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import asyncpg
 from celery import Celery
 
-from api import custom_patterns, history
+from api import crypto, custom_patterns, history, jobs, schedules
 from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
@@ -21,6 +21,15 @@ celery_app.conf.update(
     accept_content=["json"],
     result_expires=60 * 60 * 24,  # Redis is the result store for this pass, not a durable audit log
 )
+# The only entry Beat itself needs to know about - it just enqueues this one
+# task on a timer, it never touches Postgres or decrypts anything (see
+# poll_scheduled_scans_task below, which does the real work in a `worker`
+# process). Keep this interval and the "singleton beat process" assumption in
+# mind together: if `beat` were ever scaled beyond one replica, each replica
+# would independently enqueue this every 60s, multiplying firings.
+celery_app.conf.beat_schedule = {
+    "poll-scheduled-scans": {"task": "argus.poll_scheduled_scans", "schedule": 60.0},
+}
 
 _worker_loop: Optional[asyncio.AbstractEventLoop] = None
 
@@ -239,3 +248,56 @@ def scan_s3_prefix_task(
         "truncated": result["truncated"],
         "matches": match_dicts,
     }
+
+
+@celery_app.task(name="argus.poll_scheduled_scans")
+def poll_scheduled_scans_task() -> None:
+    _run_coro(_poll_scheduled_scans())
+
+
+async def _poll_scheduled_scans() -> None:
+    for schedule_id in await schedules.due_schedule_ids():
+        # claim_schedule re-checks "still due" atomically at claim time, so a
+        # row already claimed by an overlapping poll cycle (this task ran
+        # long, or a second worker also polled) comes back None and is
+        # simply skipped rather than fired twice.
+        row = await schedules.claim_schedule(schedule_id)
+        if row is not None:
+            await _fire_schedule(row)
+
+
+async def _fire_schedule(row: Dict[str, Any]) -> None:
+    """Fires one due schedule by calling the exact same task-object `.delay()`
+    + `jobs.record_job(...)` pair the manual async endpoints in api/main.py
+    already use - so a scheduled firing shows up on the Jobs/History pages
+    indistinguishably from a manually-submitted async scan, and there's no
+    separate "schedule run log" to build or keep in sync."""
+    scan_type = row["scan_type"]
+    policy = row["policy"]
+    config = row["config"]
+    try:
+        if scan_type == "s3":
+            task = scan_s3_task.delay(config["bucket"], config["key"], policy)
+            source = {"bucket": config["bucket"], "key": config["key"]}
+        elif scan_type == "s3_prefix":
+            max_objects = config.get("max_objects", 500)
+            task = scan_s3_prefix_task.delay(config["bucket"], config.get("prefix", ""), max_objects, policy)
+            source = {"bucket": config["bucket"], "prefix": config.get("prefix", ""), "max_objects": max_objects}
+        elif scan_type == "db":
+            dsn = crypto.decrypt_dsn(row["dsn_encrypted"])
+            columns = config.get("columns")
+            limit = config.get("limit", 1000)
+            task = scan_db_task.delay(dsn, config["table"], columns, limit, policy)
+            source = {"table": config["table"], "columns": columns}
+        elif scan_type == "file":
+            content_b64 = base64.b64encode(row["file_content"]).decode("ascii")
+            task = scan_file_task.delay(row["filename"] or "", content_b64, policy)
+            source = {"filename": row["filename"] or ""}
+        else:
+            raise ValueError(f"Unknown scheduled scan_type {scan_type!r}")
+    except Exception as exc:
+        await schedules.mark_run_result(row["id"], "error", str(exc), None)
+        return
+
+    await jobs.record_job(task.id, scan_type, policy, source=source)
+    await schedules.mark_run_result(row["id"], "enqueued", None, task.id)

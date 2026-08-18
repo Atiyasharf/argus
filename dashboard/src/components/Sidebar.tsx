@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Link, NavLink } from 'react-router'
-import { getApiKey, setApiKey } from '../api'
+import { Link, NavLink, useNavigate } from 'react-router'
+import { getApiKey, logout, setApiKey } from '../api'
+import type { AuthMethod } from '../types'
 import ArgusLogo from './ArgusLogo'
 import ThemeToggle from './ThemeToggle'
 import StatusBadge from './StatusBadge'
@@ -11,15 +12,27 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/jobs', label: 'Jobs' },
   { to: '/scans', label: 'History' },
   { to: '/reports', label: 'Reports' },
+  { to: '/schedules', label: 'Scheduled scans' },
   { to: '/patterns', label: 'Custom patterns' },
 ]
 
-export default function Sidebar() {
+export default function Sidebar({ authMethod, email }: { authMethod: AuthMethod; email: string | null }) {
   const [apiKey, setApiKeyState] = useState(() => getApiKey())
+  const navigate = useNavigate()
+  const [loggingOut, setLoggingOut] = useState(false)
 
   function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
     setApiKeyState(e.target.value)
     setApiKey(e.target.value)
+  }
+
+  async function handleLogout() {
+    setLoggingOut(true)
+    try {
+      await logout()
+    } finally {
+      navigate('/login')
+    }
   }
 
   return (
@@ -61,6 +74,22 @@ export default function Sidebar() {
 
       <div className="mt-auto flex flex-col gap-3">
         <StatusBadge />
+
+        {authMethod === 'session' && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] p-3">
+            <span className="min-w-0 truncate text-xs text-[var(--ink-muted)]" title={email ?? undefined}>
+              {email}
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              className="shrink-0 text-xs font-medium text-[var(--accent-ink)] hover:underline disabled:opacity-50"
+            >
+              {loggingOut ? 'Signing out…' : 'Log out'}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] p-3">
           <label htmlFor="api-key" className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
