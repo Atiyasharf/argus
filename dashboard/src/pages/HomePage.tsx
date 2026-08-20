@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError, listScans } from '../api'
-import { POLICIES, type ScanHistorySummary, type Sensitivity } from '../types'
+import { ApiError, getScanStats, listScans } from '../api'
+import { POLICIES, type ScanHistorySummary, type ScanStats, type Sensitivity } from '../types'
 import SensitivityBadge from '../components/SensitivityBadge'
 import SensitivityMix from '../components/SensitivityMix'
 import ActiveScansPanel from '../components/ActiveScansPanel'
@@ -105,14 +105,24 @@ function QuickStart() {
 }
 
 export default function HomePage() {
+  // Two separate fetches on purpose: `stats` gives real aggregate counts
+  // (COUNT(*) server-side, via GET /scans/stats) for the stat cards and
+  // Sensitivity mix, while `scans` is just enough rows to populate the
+  // "Recent activity" table. listScans caps `limit` at 200 server-side -
+  // deriving the total/tier breakdown from that fetched list's length used
+  // to silently stop growing and skew once real history passed 200 rows.
   const [scans, setScans] = useState<ScanHistorySummary[] | null>(null)
+  const [stats, setStats] = useState<ScanStats | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    listScans({ limit: 200 })
-      .then((rows) => {
-        if (!cancelled) setScans(rows)
+    Promise.all([listScans({ limit: 10 }), getScanStats()])
+      .then(([rows, scanStats]) => {
+        if (!cancelled) {
+          setScans(rows)
+          setStats(scanStats)
+        }
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load recent activity.')
@@ -122,10 +132,10 @@ export default function HomePage() {
     }
   }, [])
 
-  const total = scans?.length ?? 0
+  const total = stats?.total ?? 0
   const tierCounts = TIERS.reduce(
     (acc, tier) => {
-      acc[tier] = scans?.filter((s) => s.classification === tier).length ?? 0
+      acc[tier] = stats?.[tier] ?? 0
       return acc
     },
     {} as Record<Sensitivity, number>,
@@ -213,6 +223,26 @@ export default function HomePage() {
           </div>
 
           <SensitivityMix total={total} tierCounts={tierCounts} />
+
+          {stats && (
+            <section className="flex flex-col gap-3">
+              <div>
+                <h2 className={eyebrow}>Data points found</h2>
+                <p className="mt-0.5 text-xs text-[var(--ink-faint)]">
+                  Individual matches across every scan, by their own tier — not scan counts above. A scan's
+                  own classification is only its single highest-tier match, so a large file with one
+                  restricted item counts entirely as restricted there even if it also holds hundreds of
+                  lower-tier matches; this counts each of those matches separately instead.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 items-start gap-5 sm:grid-cols-4">
+                <StatCard label="Restricted" value={stats.match_totals.restricted} tone="restricted" caption="matches" />
+                <StatCard label="Confidential" value={stats.match_totals.confidential} tone="confidential" caption="matches" />
+                <StatCard label="Internal" value={stats.match_totals.internal} tone="internal" caption="matches" />
+                <StatCard label="Public" value={stats.match_totals.public} tone="public" caption="matches" />
+              </div>
+            </section>
+          )}
 
           <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
             {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} />}

@@ -71,6 +71,53 @@ def test_get_scan_history_rejects_malformed_id():
 
 
 @requires_db
+def test_scan_stats_are_aggregate_not_derived_from_a_capped_list(monkeypatch):
+    # GET /scans caps `limit` at 200 server-side (see api/main.py) - stats
+    # must come from a real COUNT(*), not a fetched page's length, or a
+    # dashboard deriving totals from it would stop growing past 200 real
+    # rows. Asserted as a delta against the shared table (other tests write
+    # rows too), not an exact count.
+    headers = _auth_headers(monkeypatch)
+    before = client.get("/scans/stats", headers=headers).json()
+
+    scan_response = client.post("/scan", json={"text": "nothing sensitive here at all"}, headers=headers)
+    assert scan_response.status_code == 200
+    assert scan_response.json()["classification"] == "public"
+
+    after = client.get("/scans/stats", headers=headers).json()
+    assert after["total"] == after["restricted"] + after["confidential"] + after["internal"] + after["public"]
+    assert after["total"] == before["total"] + 1
+    assert after["public"] == before["public"] + 1
+
+
+@requires_db
+def test_match_totals_count_individual_matches_not_scan_rollups(monkeypatch):
+    # A scan's own `classification` is only its single highest-tier match
+    # (engine/policy's overall_tier) - one scan with both a CNIC (restricted)
+    # and an NTN (confidential) counts entirely as `restricted` in the
+    # per-scan stats above, hiding the NTN match. match_totals counts that
+    # NTN too, regardless of the scan's own rollup.
+    headers = _auth_headers(monkeypatch)
+    before = client.get("/scans/stats", headers=headers).json()["match_totals"]
+
+    scan_response = client.post(
+        "/scan",
+        json={"text": "CNIC 42101-1234567-1 and NTN 1234567 (FBR) in the same record."},
+        headers=headers,
+    )
+    assert scan_response.status_code == 200
+    body = scan_response.json()
+    assert body["classification"] == "restricted"  # CNIC wins the scan-level rollup
+    match_tiers = {m["type"]: m["sensitivity"] for m in body["matches"]}
+    assert match_tiers["CNIC"] == "restricted"
+    assert match_tiers["NTN"] == "confidential"
+
+    after = client.get("/scans/stats", headers=headers).json()["match_totals"]
+    assert after["restricted"] == before["restricted"] + 1
+    assert after["confidential"] == before["confidential"] + 1
+
+
+@requires_db
 def test_get_scan_history_404s_for_unknown_id():
     response = client.get(f"/scans/{uuid.uuid4()}")
     assert response.status_code == 404

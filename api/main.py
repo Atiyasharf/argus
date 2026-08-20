@@ -151,6 +151,27 @@ class ScanHistoryListResponse(BaseModel):
     scans: List[ScanHistorySummary]
 
 
+class TierCounts(BaseModel):
+    restricted: int
+    confidential: int
+    internal: int
+    public: int
+
+
+class ScanHistoryStatsResponse(BaseModel):
+    total: int
+    restricted: int
+    confidential: int
+    internal: int
+    public: int
+    # Per-scan counts above are each scan's single highest-tier match - a
+    # 500-record file with one restricted hit counts entirely as restricted
+    # there, hiding whatever confidential/internal/public matches it also
+    # has. match_totals counts individual matches instead, regardless of
+    # which scan they came from or what that scan's own rollup was.
+    match_totals: TierCounts
+
+
 class CustomPatternRequest(BaseModel):
     name: str
     pattern: str
@@ -650,6 +671,17 @@ async def list_scan_history(limit: int = 50, scan_type: Optional[str] = None) ->
     limit = max(1, min(limit, 200))
     rows = await history.list_scans(limit=limit, scan_type=scan_type)
     return ScanHistoryListResponse(scans=[ScanHistorySummary(**row) for row in rows])
+
+
+@app.get("/scans/stats", response_model=ScanHistoryStatsResponse, dependencies=[Depends(require_api_key)])
+async def scan_history_stats() -> ScanHistoryStatsResponse:
+    # Registered before /scans/{scan_id} deliberately - Starlette matches
+    # routes in declaration order, and "stats" would otherwise be captured as
+    # a (invalid-UUID, 400-rejected) scan_id by the parameterized route below.
+    counts = await history.count_by_classification()
+    match_counts = await history.count_matches_by_classification()
+    total = sum(counts.values())
+    return ScanHistoryStatsResponse(total=total, match_totals=TierCounts(**match_counts), **counts)
 
 
 @app.get("/scans/{scan_id}", response_model=ScanHistoryDetail, dependencies=[Depends(require_api_key)])

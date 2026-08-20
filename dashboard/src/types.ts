@@ -83,6 +83,27 @@ export interface ScanHistoryDetail extends ScanHistorySummary {
   matches: HistoryMatch[]
 }
 
+export interface TierCounts {
+  restricted: number
+  confidential: number
+  internal: number
+  public: number
+}
+
+/** Aggregate counts from GET /scans/stats - computed server-side (COUNT(*)),
+ * not derived from a fetched, 200-row-capped listScans() page. The top-level
+ * fields are per-*scan* counts - each scan counted once, under its single
+ * highest-tier match (engine/policy's overall_tier), so a 500-record file
+ * with one restricted hit counts entirely as restricted there even if it
+ * also has hundreds of lower-tier matches. `match_totals` counts individual
+ * *matches* instead, regardless of which scan they came from or what that
+ * scan's own rollup was - a different question, not a more-detailed version
+ * of the same one. */
+export interface ScanStats extends TierCounts {
+  total: number
+  match_totals: TierCounts
+}
+
 /** A trimmed job status, as listed alongside every other submitted job - carries
  * classification/match_count on success, or an error string, but never the full
  * matches array (see GET /jobs in api/main.py). */

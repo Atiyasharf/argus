@@ -146,6 +146,50 @@ async def list_scans(limit: int = 50, scan_type: Optional[str] = None) -> List[D
         return [_row_to_dict(row) for row in rows]
 
 
+async def count_by_classification() -> Dict[str, int]:
+    """Aggregate counts computed server-side, not derived from a fetched-and-
+    capped row list - list_scans's `limit` is capped at 200 (see api/main.py),
+    so a dashboard deriving "total scans" or a tier breakdown from a fetched
+    page's length would silently stop growing/skew once real history passed
+    200 rows. Returns every classification key at 0 if it has no rows, not
+    just the ones present, so callers don't need their own defaulting."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await _ensure_schema(conn)
+        rows = await conn.fetch("SELECT classification, COUNT(*) AS count FROM scan_history GROUP BY classification")
+        counts = {"public": 0, "internal": 0, "confidential": 0, "restricted": 0}
+        for row in rows:
+            counts[row["classification"]] = row["count"]
+        return counts
+
+
+async def count_matches_by_classification() -> Dict[str, int]:
+    """Same idea as count_by_classification, but counting individual *matches*
+    (unnested from each row's `matches` JSONB array) rather than scans. A
+    scan's own `classification` is only its single highest-tier match
+    (engine/policy's overall_tier) - a 500-record file with even one
+    restricted-tier hit counts entirely as `restricted` there, silently
+    hiding however many confidential/internal/public matches it also
+    contains. This answers a different question: across all of history, how
+    many individual findings landed at each tier, regardless of what any one
+    scan's overall rollup was."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await _ensure_schema(conn)
+        rows = await conn.fetch(
+            """
+            SELECT elem->>'sensitivity' AS sensitivity, COUNT(*) AS count
+            FROM scan_history, jsonb_array_elements(matches) AS elem
+            GROUP BY elem->>'sensitivity'
+            """
+        )
+        counts = {"public": 0, "internal": 0, "confidential": 0, "restricted": 0}
+        for row in rows:
+            if row["sensitivity"] in counts:
+                counts[row["sensitivity"]] = row["count"]
+        return counts
+
+
 async def get_scan(scan_id: str) -> Optional[Dict[str, Any]]:
     pool = await get_pool()
     async with pool.acquire() as conn:

@@ -8,6 +8,7 @@ import type {
   ScanHistoryDetail,
   ScanHistorySummary,
   ScanResult,
+  ScanStats,
   ScanType,
   ScheduledScan,
 } from './types'
@@ -180,6 +181,14 @@ export function listScans(options: { limit?: number; scanType?: ScanType | 'all'
 
 export function getScan(id: string): Promise<ScanHistoryDetail> {
   return request<ScanHistoryDetail>(`/scans/${encodeURIComponent(id)}`)
+}
+
+// Aggregate counts (COUNT(*) server-side), not derived from listScans - that
+// endpoint caps `limit` at 200, so a total/tier-breakdown built from a
+// fetched page's length would stop growing and skew once real scan history
+// passed 200 rows.
+export function getScanStats(): Promise<ScanStats> {
+  return request<ScanStats>('/scans/stats')
 }
 
 export function deleteScan(id: string): Promise<{ deleted: boolean; id: string }> {
