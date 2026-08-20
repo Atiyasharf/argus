@@ -28,7 +28,9 @@ tiers:
   MOBILE_PK: internal    # not especially elevated in a generic government context
                           # (unlike telecom, where it's the core subscriber identifier);
                           # same as default
-  MRN: confidential      # not a government-specific data type; kept at default's tier
+  MRN: restricted        # not a government-specific data type; kept at default's tier, which
+                          # is now `restricted` (GDPR Art. 9 health data - see
+                          # policies/STANDARDS.md), not `confidential`
   PASSPORT: restricted  # government-issued document (Passport Act 1974, administered by
                           # DGIP - itself a government body); same as default
 
@@ -49,8 +51,8 @@ tiers:
   PASSWORD: restricted
   VEHICLE_REGISTRATION: internal
   TRANSACTION_RECORD: confidential
-  PATIENT_RECORD: confidential
-  PRESCRIPTION_LAB_RESULT: confidential
+  PATIENT_RECORD: restricted        # kept at default's tier, now `restricted` - see MRN above
+  PRESCRIPTION_LAB_RESULT: restricted  # kept at default's tier, now `restricted` - see MRN above
   INSURANCE_DETAILS: confidential
   CDR: confidential
   CHAT_CONTENT: restricted

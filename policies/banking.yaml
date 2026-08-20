@@ -31,7 +31,9 @@ tiers:
                               # fraud vector (SIM-swap attacks), not just contact info -
                               # engineering judgment, not derived from PTA's subscriber
                               # confidentiality regulations.
-  MRN: confidential          # not a banking-specific data type; kept at default's tier
+  MRN: restricted            # not a banking-specific data type; kept at default's tier, which
+                               # is now `restricted` (GDPR Art. 9 health data - see
+                               # policies/STANDARDS.md), not `confidential`
   PASSPORT: restricted       # core KYC identity document alongside CNIC, same as default. SBP's
                               # AML/CFT KYC/CDD framework lists CNIC/Passport/NICOP/POC together
                               # as acceptable identity documents for account opening.
@@ -54,8 +56,8 @@ tiers:
                                      # data a banking system holds, not incidental financial
                                      # mention - engineering judgment, no dedicated statute grades
                                      # transaction-record confidentiality specifically by industry.
-  PATIENT_RECORD: confidential
-  PRESCRIPTION_LAB_RESULT: confidential
+  PATIENT_RECORD: restricted        # kept at default's tier, now `restricted` - see MRN above
+  PRESCRIPTION_LAB_RESULT: restricted  # kept at default's tier, now `restricted` - see MRN above
   INSURANCE_DETAILS: confidential
   CDR: confidential
   CHAT_CONTENT: restricted

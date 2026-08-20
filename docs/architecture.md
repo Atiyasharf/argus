@@ -221,10 +221,12 @@ sensitivity any more than the original six are (see [Licensing](#licensing-scrip
 `policies/README.md`'s existing caveat) - `DOB`/`NAME_ADDRESS_COMBO` cite Pakistan's still-unenacted PDPB
 draft (which named full name + DOB together as sensitive) as directional support only, `BIOMETRIC_DATA`
 cites PTA's real MBVS program for *why the data type matters*, not for a tier value. Industry-pack
-elevations follow the same precedent as the original `MRN`→healthcare and `MOBILE_PK`→telecom elevations:
-`PATIENT_RECORD`/`PRESCRIPTION_LAB_RESULT`→`restricted` in `healthcare.yaml`, `CDR`→`restricted` in
+elevations follow the same precedent as the original `MOBILE_PK`→telecom elevation: `CDR`→`restricted` in
 `telecom.yaml`, `TRANSACTION_RECORD`→`restricted` in `banking.yaml`, `COURT_RECORD`→`restricted` in
-`government.yaml` - each pack's own inline YAML comments carry the specific reasoning.
+`government.yaml` - each pack's own inline YAML comments carry the specific reasoning. (The original
+`MRN`/`PATIENT_RECORD`/`PRESCRIPTION_LAB_RESULT`→`healthcare.yaml` elevation from this same batch was
+superseded by the 2026-08-20 international-standards review below - those are `restricted` unconditionally
+now, not a healthcare-specific elevation.)
 
 ### Tabular column-header synthesis, and two bugs found scanning a real table (2026-08-11)
 
@@ -431,11 +433,14 @@ Regulations 2015), and all personal/sensitive data generally (PECA 2016 §38, Pa
 general-purpose data-protection law — the Personal Data Protection Bill, 2023 remains unenacted, still
 pending in the Senate as of this review). Every industry pack's YAML file documents which claims are
 statute-backed and which are this project's own reasoning, in its `description` and per-tier comments.
-`healthcare.yaml` elevates `MRN` to `restricted` (vs `default`'s `confidential`) - in a healthcare context
-a medical record number is the direct key into a patient's full history, arguably the single most
-sensitive thing a provider holds; this elevation has no statutory source either, since no dedicated
-federal health-data-privacy law exists in Pakistan. Every other tier in `healthcare.yaml` matches
-`default`. See `policies/README.md`.
+`MRN`/`PATIENT_RECORD`/`PRESCRIPTION_LAB_RESULT` are `restricted` in every pack, including `default.yaml` -
+not a `healthcare.yaml`-specific elevation anymore. A 2026-08-20 review grounded this in **international**
+standards rather than Pakistani statute (which has no dedicated federal health-data-privacy law at all):
+GDPR Article 9 classifies health data as "special category" unconditionally, the same way Argus already
+treated `BIOMETRIC_DATA`/`RELIGION`/etc. regardless of industry - health data was the one inconsistent case,
+previously gated behind a healthcare-specific pack instead of the tier itself. `healthcare.yaml` now matches
+`default.yaml` on every single tier value. See `policies/README.md` and `policies/STANDARDS.md` (the latter
+covers the international-standards side; the former, the Pakistani statutory basis).
 
 Any scan endpoint accepts an optional `?policy=<name>` query parameter (defaults to `default`); an
 unrecognized name returns a 400 before any scan work happens (`_validate_policy` in `api/main.py`, called

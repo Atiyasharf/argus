@@ -14,7 +14,7 @@ def test_default_pack_loads_expected_tiers():
     assert pack["IBAN_PK"] == Tier.RESTRICTED
     assert pack["NTN"] == Tier.CONFIDENTIAL
     assert pack["MOBILE_PK"] == Tier.INTERNAL
-    assert pack["MRN"] == Tier.CONFIDENTIAL
+    assert pack["MRN"] == Tier.RESTRICTED
     assert pack["PASSPORT"] == Tier.RESTRICTED
 
 
@@ -91,17 +91,20 @@ def test_government_pack_elevates_ntn_to_restricted():
     assert government["NTN"] == Tier.RESTRICTED
 
 
-def test_healthcare_pack_elevates_mrn_above_default():
+def test_healthcare_pack_matches_default_on_mrn_and_related_types():
+    # MRN/PATIENT_RECORD/PRESCRIPTION_LAB_RESULT used to be a healthcare-only
+    # elevation over default's `confidential`. The 2026-08-20 international-
+    # standards review (policies/STANDARDS.md) moved default itself to
+    # `restricted` - GDPR Art. 9 treats health data as special-category
+    # unconditionally, not only inside a healthcare-specific pack - so
+    # healthcare.yaml no longer diverges from default.yaml on these keys, or
+    # on any other tier: every value in this pack now equals default's.
     healthcare = load_policy_pack("healthcare")
     default = load_policy_pack("default")
+    assert healthcare == default
     assert healthcare["MRN"] == Tier.RESTRICTED
-    assert default["MRN"] == Tier.CONFIDENTIAL
-    # Every other tier still matches default except the two other deliberate
-    # clinical-risk elevations added 2026-08-11 (see healthcare.yaml).
-    deliberate_differences = {"MRN", "PATIENT_RECORD", "PRESCRIPTION_LAB_RESULT"}
-    other_keys = set(healthcare) - deliberate_differences
-    assert {k: healthcare[k] for k in other_keys} == {k: default[k] for k in other_keys}
     assert healthcare["PATIENT_RECORD"] == Tier.RESTRICTED
+    assert healthcare["PRESCRIPTION_LAB_RESULT"] == Tier.RESTRICTED
     assert healthcare["PRESCRIPTION_LAB_RESULT"] == Tier.RESTRICTED
 
 

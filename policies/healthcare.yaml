@@ -8,10 +8,16 @@ description: >
   medical-record confidentiality otherwise rests on professional ethics
   (PMDC's Code of Ethics) and provincial healthcare commission acts (Punjab
   2010, Sindh 2013), not a data-protection statute with defined penalties
-  like NADRA's or the Income Tax Ordinance's. The elevation of MRN below is
-  this pack's own reasoning about clinical risk, not a reading of any
-  specific statute. Review by someone with real regulatory expertise before
-  relying on this for compliance decisions.
+  like NADRA's or the Income Tax Ordinance's. MRN/PATIENT_RECORD/
+  PRESCRIPTION_LAB_RESULT being `restricted` here isn't a healthcare-specific
+  elevation anymore - default.yaml itself treats health data as `restricted`
+  unconditionally now, grounded in GDPR Article 9's special-category
+  treatment of health data rather than Pakistani statute (see
+  policies/STANDARDS.md). As a result this pack no longer diverges from
+  default.yaml on any tier - kept as its own selectable pack for clarity of
+  intent when scanning healthcare data specifically, not because any value
+  here currently differs. Review by someone with real regulatory expertise
+  before relying on this for compliance decisions.
 
 tiers:
   CNIC: restricted
@@ -19,18 +25,19 @@ tiers:
   NTN: confidential
   MOBILE_PK: internal
   PASSPORT: restricted       # not a healthcare-specific data type; kept at default's tier
-  MRN: restricted            # elevated from default's `confidential`: in a healthcare
-                              # context this is the core patient identifier - the direct
-                              # key into a full medical history, arguably the single most
-                              # sensitive thing a provider holds, more so than in any
-                              # other industry pack where it might appear incidentally.
-                              # This is clinical-risk reasoning, not derived from statute -
-                              # no Pakistani health-data law defines an MRN sensitivity tier.
+  MRN: restricted            # matches default's own tier now, not an industry-specific
+                              # elevation anymore: default.yaml itself treats health data as
+                              # `restricted` unconditionally (GDPR Article 9 classifies it as
+                              # special-category regardless of who holds it, not only inside a
+                              # healthcare provider - see policies/STANDARDS.md). It's still the
+                              # core patient identifier and direct key into a full medical
+                              # history here specifically, but that clinical-risk framing is no
+                              # longer what's doing the work of setting the tier.
 
   # --- Added 2026-08-11 (see default.yaml and docs/architecture.md for the
-  # fuller per-type reasoning) - everything below is kept at default's tier
-  # except PATIENT_RECORD and PRESCRIPTION_LAB_RESULT, elevated the same way
-  # MRN is above: core clinical data here, not incidental.
+  # fuller per-type reasoning) - everything below is kept at default's tier,
+  # PATIENT_RECORD and PRESCRIPTION_LAB_RESULT included (see MRN above: no
+  # longer an industry-specific elevation over default, which now agrees).
   DOB: confidential
   NAME_ADDRESS_COMBO: restricted
   BIOMETRIC_DATA: restricted
@@ -42,10 +49,8 @@ tiers:
   PASSWORD: restricted
   VEHICLE_REGISTRATION: internal
   TRANSACTION_RECORD: confidential
-  PATIENT_RECORD: restricted        # elevated from default's `confidential`: same clinical-risk
-                                      # reasoning as MRN above - core patient data in this context.
-  PRESCRIPTION_LAB_RESULT: restricted  # elevated from default's `confidential`: same reasoning -
-                                      # direct clinical detail, not incidental here.
+  PATIENT_RECORD: restricted        # matches default's tier - see MRN above
+  PRESCRIPTION_LAB_RESULT: restricted  # matches default's tier - see MRN above
   INSURANCE_DETAILS: confidential
   CDR: confidential
   CHAT_CONTENT: restricted
