@@ -1,8 +1,20 @@
 from fastapi.testclient import TestClient
 
+from api import config
 from api.main import app
 
 client = TestClient(app)
+
+# POST /scan is gated by require_role("admin") (see api/auth.py,
+# claude_code_user_management_prompt.md) with no open-by-default fallback -
+# every test here authenticates via the shared API key, same pattern as
+# api/tests/test_auth.py, since these tests are about detector/classification
+# behavior, not auth itself (that's api/tests/test_keycloak_auth.py's job).
+
+
+def _auth_headers(monkeypatch) -> dict:
+    monkeypatch.setattr(config, "API_KEY", "test-key")
+    return {"X-API-Key": "test-key"}
 
 
 def test_health():
@@ -11,8 +23,10 @@ def test_health():
     assert response.json() == {"status": "ok"}
 
 
-def test_scan_detects_cnic_with_context():
-    response = client.post("/scan", json={"text": "My CNIC is 42101-1234567-1."})
+def test_scan_detects_cnic_with_context(monkeypatch):
+    response = client.post(
+        "/scan", json={"text": "My CNIC is 42101-1234567-1."}, headers=_auth_headers(monkeypatch)
+    )
     assert response.status_code == 200
     matches = response.json()["matches"]
     cnic_matches = [m for m in matches if m["type"] == "CNIC"]
@@ -28,9 +42,9 @@ def test_scan_detects_cnic_with_context():
     assert "NTN" not in {m["type"] for m in matches}
 
 
-def test_scan_detects_multiple_types():
+def test_scan_detects_multiple_types(monkeypatch):
     text = "CNIC: 42101-1234567-1, mobile: 0300-1234567."
-    response = client.post("/scan", json={"text": text})
+    response = client.post("/scan", json={"text": text}, headers=_auth_headers(monkeypatch))
     assert response.status_code == 200
     body = response.json()
     types = {m["type"] for m in body["matches"]}
@@ -40,8 +54,10 @@ def test_scan_detects_multiple_types():
     assert body["classification"] == "restricted"
 
 
-def test_scan_empty_text_returns_no_matches():
-    response = client.post("/scan", json={"text": "Nothing sensitive here."})
+def test_scan_empty_text_returns_no_matches(monkeypatch):
+    response = client.post(
+        "/scan", json={"text": "Nothing sensitive here."}, headers=_auth_headers(monkeypatch)
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["matches"] == []

@@ -1,0 +1,408 @@
+/* Argus login theme - reskins keycloak.v2's PatternFly login page to match
+   the split-screen brand-panel mockup (formerly dashboard/src/pages/
+   LoginPage.tsx). Tokens copied verbatim from dashboard/src/index.css so the
+   two apps render identically. Loads after css/styles.css (see
+   theme.properties), so equal-specificity rules here win the cascade. */
+
+:root {
+  --bg: #f5f7f5;
+  --surface: #ffffff;
+  --surface-sunken: #f2f5f3;
+  --ink: #0f2a1d;
+  --ink-muted: #51625a;
+  --ink-faint: #7d8d85;
+  --border: #dde4df;
+  --accent: #0f6b3c;
+  --accent-ink: #0a4b2a;
+  --accent-soft: #e3f0e8;
+  --tier-restricted: #b3261e;
+  --tier-restricted-soft: #f8dedc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f0d;
+    --surface: #121815;
+    --surface-sunken: #0e1411;
+    --ink: #e9f2ec;
+    --ink-muted: #8fa298;
+    --ink-faint: #63756c;
+    --border: #1f2a24;
+    --accent: #45d98a;
+    --accent-ink: #a9ecc6;
+    --accent-soft: #163326;
+    --tier-restricted: #ff6f61;
+    --tier-restricted-soft: #3a1512;
+  }
+}
+
+/* Manual toggle (#argus-theme-toggle below) - takes precedence over the OS
+   preference above via higher selector specificity, in both directions.
+   Same pattern as dashboard/src/index.css's :root[data-theme=...] blocks. */
+:root[data-theme="light"] {
+  --bg: #f5f7f5;
+  --surface: #ffffff;
+  --surface-sunken: #f2f5f3;
+  --ink: #0f2a1d;
+  --ink-muted: #51625a;
+  --ink-faint: #7d8d85;
+  --border: #dde4df;
+  --accent: #0f6b3c;
+  --accent-ink: #0a4b2a;
+  --accent-soft: #e3f0e8;
+  --tier-restricted: #b3261e;
+  --tier-restricted-soft: #f8dedc;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0b0f0d;
+  --surface: #121815;
+  --surface-sunken: #0e1411;
+  --ink: #e9f2ec;
+  --ink-muted: #8fa298;
+  --ink-faint: #63756c;
+  --border: #1f2a24;
+  --accent: #45d98a;
+  --accent-ink: #a9ecc6;
+  --accent-soft: #163326;
+  --tier-restricted: #ff6f61;
+  --tier-restricted-soft: #3a1512;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body#keycloak-bg {
+  background: var(--bg) !important;
+  font-family: "IBM Plex Sans", -apple-system, "Segoe UI", ui-sans-serif, Roboto, Helvetica, Arial, sans-serif;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  min-height: 100vh;
+  margin: 0;
+}
+
+/* ---- Theme toggle ---- */
+
+.argus-theme-toggle {
+  position: fixed;
+  top: 1.25rem;
+  right: 1.25rem;
+  z-index: 10;
+  display: flex;
+  height: 1.75rem;
+  width: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.argus-theme-toggle:hover {
+  background: var(--surface-sunken);
+  color: var(--ink);
+}
+
+/* Icon shown is the mode a click switches TO, matching ThemeToggle.tsx:
+   currently light -> show moon (switches to dark); currently dark -> show
+   sun (switches to light). */
+.argus-theme-toggle .argus-icon-sun {
+  display: none;
+}
+
+.argus-theme-toggle .argus-icon-moon {
+  display: block;
+}
+
+:root[data-theme="dark"] .argus-theme-toggle .argus-icon-sun {
+  display: block;
+}
+
+:root[data-theme="dark"] .argus-theme-toggle .argus-icon-moon {
+  display: none;
+}
+
+/* ---- Brand panel (left column) ---- */
+
+.argus-brand-panel {
+  position: relative;
+  overflow: hidden;
+  flex: 0 0 55%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2.5rem;
+  padding: 3.5rem;
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--border);
+}
+
+@media (max-width: 900px) {
+  .argus-brand-panel {
+    display: none;
+  }
+}
+
+.argus-sweep {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 8rem;
+  pointer-events: none;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, transparent), transparent);
+  animation: argus-login-sweep 6s linear infinite;
+}
+
+@keyframes argus-login-sweep {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(400%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .argus-sweep {
+    animation: none;
+  }
+}
+
+.argus-brand-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.argus-logo-mark {
+  position: relative;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  background: var(--accent);
+  overflow: hidden;
+}
+
+.argus-logo-ring {
+  position: absolute;
+  inset: 5.5px;
+  border-radius: 9999px;
+  background: var(--surface);
+}
+
+.argus-logo-dot {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 11.4px;
+  height: 11.4px;
+  border-radius: 9999px;
+  background: var(--accent);
+  animation: argus-logo-eye 6s ease-in-out infinite;
+}
+
+@keyframes argus-logo-eye {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  10%,
+  40% {
+    transform: translateX(-65%);
+  }
+  50% {
+    transform: translateX(0);
+  }
+  60%,
+  90% {
+    transform: translateX(65%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .argus-logo-dot {
+    animation: none;
+  }
+}
+
+.argus-logo-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3.3px;
+  background: var(--surface);
+}
+
+.argus-logo-bar-top {
+  top: 8.2px;
+}
+
+.argus-logo-bar-bottom {
+  bottom: 8.2px;
+}
+
+.argus-wordmark {
+  font-family: "IBM Plex Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--ink);
+}
+
+.argus-brand-headline {
+  position: relative;
+  z-index: 1;
+  max-width: 26rem;
+  margin: 0;
+  font-size: 1.875rem;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+/* ---- Form column (right) - reskin PatternFly's own login card ---- */
+
+/* #keycloak-bg-prefixed (the body id) rather than bare classes from here on -
+   PatternFly's own theme has pf-v5-theme-dark-scoped rules (e.g.
+   ".pf-v5-theme-dark .pf-v5-c-login__container { background: ... }") that
+   out-specificity a plain single-class !important rule (two classes beats
+   one at equal !important weight). An ID selector beats any number of
+   stacked classes regardless, closing that off for good instead of chasing
+   individual PatternFly selectors one at a time. */
+#keycloak-bg .pf-v5-c-login {
+  flex: 0 0 45%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3.5rem 1.5rem;
+  background: var(--surface-sunken) !important;
+}
+
+/* Fully blended: same background as .argus-brand-panel and .pf-v5-c-login
+   around it (all three var(--surface-sunken) now, not just matching each
+   other loosely) - no border/shadow, so the whole page reads as one
+   uninterrupted surface instead of a card sitting on a page. */
+#keycloak-bg .pf-v5-c-login__container {
+  grid-template-columns: minmax(0, 24rem);
+  width: 100%;
+  max-width: 24rem;
+  padding: 0;
+  border-radius: 0 !important;
+  border: none !important;
+  background: var(--surface-sunken) !important;
+  box-shadow: none !important;
+}
+
+/* The actual mismatched "box" traced to this element specifically: PatternFly
+   sets --pf-v5-c-login__main--BackgroundColor on .pf-v5-c-login when its own
+   .pf-v5-theme-dark class is present (a CSS custom property, not a plain
+   background-color rule on .pf-v5-c-login__container - overriding the
+   container above never touched it) to one of its own gray-blue globals,
+   which read as a visibly different box against our surface-sunken
+   everywhere else. */
+#keycloak-bg .pf-v5-c-login__main {
+  background: var(--surface-sunken) !important;
+  box-shadow: none !important;
+}
+
+/* Keycloak's own realm-name header is redundant once the brand panel already
+   carries the Argus identity - hidden, not removed, since other theme-type
+   pages sharing this template still render #kc-header. */
+#kc-header {
+  display: none;
+}
+
+#keycloak-bg .pf-v5-c-title {
+  color: var(--ink) !important;
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 2rem !important;
+  line-height: 1.2 !important;
+}
+
+#keycloak-bg .pf-v5-c-login__main-body,
+#keycloak-bg .pf-v5-c-form__label,
+#keycloak-bg .pf-v5-c-check__label {
+  color: var(--ink) !important;
+}
+
+#keycloak-bg .pf-v5-c-form__label-text {
+  color: var(--ink-muted) !important;
+  font-weight: 600;
+  font-size: 0.6875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Boxed inputs read as their own little cards next to a card-less form -
+   an underline instead, so the field still reads as fillable without
+   bringing the "box" look back. */
+#keycloak-bg .pf-v5-c-form-control {
+  border: none !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--ink) !important;
+  box-shadow: none !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+#keycloak-bg .pf-v5-c-form-control:focus {
+  border-bottom-color: var(--accent) !important;
+  outline: none;
+}
+
+#keycloak-bg .pf-v5-c-button.pf-m-primary {
+  background: var(--accent) !important;
+  border-radius: 9999px !important;
+  border: none !important;
+  font-weight: 600;
+  box-shadow: none !important;
+}
+
+#keycloak-bg .pf-v5-c-button.pf-m-primary:hover {
+  opacity: 0.9;
+}
+
+#keycloak-bg .pf-v5-c-button.pf-m-secondary,
+#keycloak-bg .pf-v5-c-button.pf-m-link {
+  color: var(--accent-ink) !important;
+}
+
+/* Password show/hide button - sits right next to the now-borderless
+   password field, so it drops PatternFly's default boxed/bordered look too. */
+#keycloak-bg .pf-v5-c-button.pf-m-control {
+  border: none !important;
+  background: transparent !important;
+  color: var(--ink-faint) !important;
+  box-shadow: none !important;
+}
+
+#keycloak-bg .pf-v5-c-alert.pf-m-danger {
+  background: var(--tier-restricted-soft) !important;
+  border: none !important;
+  color: var(--tier-restricted) !important;
+}
+
+#keycloak-bg .pf-v5-c-alert__title {
+  color: var(--tier-restricted) !important;
+}
+
+a {
+  color: var(--accent-ink);
+}

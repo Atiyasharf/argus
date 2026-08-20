@@ -76,6 +76,9 @@ function EmptyActivityState() {
   )
 }
 
+// Built-in packs only (not usePolicyOptions' full list) - Home's quick-links
+// are meant to showcase the shipped packs, not surface every custom policy
+// someone's created; New scan's own selector still lists custom ones.
 function QuickStart() {
   return (
     <div className={`flex flex-col gap-3 p-5 ${card}`}>

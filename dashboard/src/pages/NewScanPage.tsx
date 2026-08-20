@@ -12,8 +12,9 @@ import {
   submitS3ScanAsync,
   submitTextScan,
 } from '../api'
-import { POLICIES, type PolicyName, type ScanResult } from '../types'
+import type { ScanResult } from '../types'
 import ScanReportView from '../components/ScanReportView'
+import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
 type Mode = 'text' | 'file' | 'db' | 's3' | 's3prefix'
 
@@ -72,15 +73,21 @@ async function waitForJob(jobId: string, onStatus: (status: string) => void): Pr
   }
 }
 
-function initialPolicyFrom(searchParams: URLSearchParams): PolicyName {
-  const requested = searchParams.get('policy')
-  return (POLICIES as readonly string[]).includes(requested ?? '') ? (requested as PolicyName) : 'default'
+function initialPolicyFrom(searchParams: URLSearchParams): string {
+  // Trusts a ?policy= query param at face value rather than validating
+  // against the known-policies list here - that list is fetched
+  // asynchronously (usePolicyOptions), so a deep link to a just-created
+  // custom policy would otherwise get incorrectly reset to "default" for
+  // the brief moment before the list arrives. An actually-invalid name just
+  // 400s on submit, through the same error banner every other bad input does.
+  return searchParams.get('policy') || 'default'
 }
 
 export default function NewScanPage() {
   const [searchParams] = useSearchParams()
   const [mode, setMode] = useState<Mode>('text')
-  const [policy, setPolicy] = useState<PolicyName>(() => initialPolicyFrom(searchParams))
+  const [policy, setPolicy] = useState<string>(() => initialPolicyFrom(searchParams))
+  const policies = usePolicyOptions()
   const [runAsync, setRunAsync] = useState(false)
 
   const [text, setText] = useState('')
@@ -200,10 +207,10 @@ export default function NewScanPage() {
             Policy
             <select
               value={policy}
-              onChange={(e) => setPolicy(e.target.value as PolicyName)}
+              onChange={(e) => setPolicy(e.target.value)}
               className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
             >
-              {POLICIES.map((p) => (
+              {policies.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>

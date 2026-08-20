@@ -33,13 +33,23 @@ API_KEY = os.environ.get("API_KEY")
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 SCHEDULE_ENCRYPTION_KEY = os.environ.get("SCHEDULE_ENCRYPTION_KEY")
 
-# Whether the argus_session login cookie (see api/sessions.py) is sent with
-# the Secure attribute. Defaults to False (unset), NOT because Secure is
-# undesirable, but because nothing in this stack terminates TLS - nginx.conf
-# listens on plain :80, and the dev proxy talks to plain http://localhost:8000.
-# A browser silently refuses to persist a Secure cookie over plain HTTP, which
-# would make login appear to succeed (200 response) while the cookie never
-# actually gets set - a confusing, hard-to-diagnose regression in exactly this
-# repo's own dev/deploy topology. An operator fronting this deployment with
-# real TLS should set SESSION_COOKIE_SECURE=1.
-SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+# Keycloak realm this API verifies Bearer tokens against (see api/auth.py's
+# require_role) - see claude_code_user_management_prompt.md and
+# deploy/keycloak/argus-realm.json. KEYCLOAK_URL is the *internal*
+# (container-to-container) address; the browser talks to Keycloak directly at
+# a different, public-facing URL (dashboard/src/keycloak.ts), not through
+# this API at all - the API only ever fetches the realm's public JWKS from
+# here, never proxies a login.
+KEYCLOAK_URL = os.environ.get("KEYCLOAK_URL", "http://localhost:8080")
+KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "argus")
+KEYCLOAK_CLIENT_ID = os.environ.get("KEYCLOAK_CLIENT_ID", "argus-dashboard")
+
+# The browser-facing URL of Keycloak - what actually ends up in a token's
+# `iss` claim, since Keycloak derives the issuer from the Host header of
+# whoever *requested* the token (the dashboard, via KEYCLOAK_URL above), not
+# from the address this API used to fetch its JWKS. In docker-compose.dev.yml
+# these differ (http://keycloak:8080 internally vs http://localhost:8080 for
+# the browser) - verifying `iss` against the internal address would reject
+# every real token. Defaults to KEYCLOAK_URL, correct only when both happen
+# to be the same address (e.g. running the test suite from the host).
+KEYCLOAK_ISSUER_URL = os.environ.get("KEYCLOAK_ISSUER_URL", KEYCLOAK_URL)

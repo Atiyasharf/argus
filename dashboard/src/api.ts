@@ -1,15 +1,17 @@
 import type {
   CustomPattern,
+  CustomPolicy,
+  Integration,
+  IntegrationCreated,
   JobStatusResult,
   JobSummary,
-  Me,
   ScanHistoryDetail,
   ScanHistorySummary,
   ScanResult,
   ScanType,
   ScheduledScan,
-  User,
 } from './types'
+import { keycloak } from './keycloak'
 
 const BASE = '/api'
 
@@ -48,8 +50,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   const apiKey = getApiKey()
   if (apiKey) headers.set('X-API-Key', apiKey)
+  if (keycloak.token) headers.set('Authorization', `Bearer ${keycloak.token}`)
 
-  const response = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'include' })
+  const response = await fetch(`${BASE}${path}`, { ...init, headers })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
@@ -269,26 +272,49 @@ export function deleteSchedule(id: string): Promise<{ deleted: boolean; id: stri
   return request<{ deleted: boolean; id: string }>(`/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
-export function getMe(): Promise<Me> {
-  return request<Me>('/auth/me')
-}
-
-export function login(email: string, password: string, rememberMe: boolean): Promise<User> {
-  return request<User>('/auth/login', {
+export function createIntegration(name: string): Promise<IntegrationCreated> {
+  return request<IntegrationCreated>('/integrations', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, remember_me: rememberMe }),
+    body: JSON.stringify({ name }),
   })
 }
 
-export function logout(): Promise<{ logged_out: boolean }> {
-  return request<{ logged_out: boolean }>('/auth/logout', { method: 'POST' })
+export function listIntegrations(): Promise<Integration[]> {
+  return request<{ integrations: Integration[] }>('/integrations').then((body) => body.integrations)
 }
 
-export function register(email: string, password: string): Promise<User> {
-  return request<User>('/auth/register', {
+export function revokeIntegration(id: string): Promise<{ revoked: boolean; id: string }> {
+  return request<{ revoked: boolean; id: string }>(`/integrations/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function createPolicy(name: string, tiers: Record<string, string>): Promise<CustomPolicy> {
+  return request<CustomPolicy>('/policies', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ name, tiers }),
   })
+}
+
+export function listPolicies(): Promise<CustomPolicy[]> {
+  return request<{ policies: CustomPolicy[] }>('/policies').then((body) => body.policies)
+}
+
+export function updatePolicy(
+  id: string,
+  updates: { name?: string; tiers?: Record<string, string> },
+): Promise<CustomPolicy> {
+  return request<CustomPolicy>(`/policies/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  })
+}
+
+export function deletePolicy(id: string): Promise<{ deleted: boolean; id: string }> {
+  return request<{ deleted: boolean; id: string }>(`/policies/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function getDetectorTypes(): Promise<string[]> {
+  return request<{ detector_types: string[] }>('/policies/detector-types').then((body) => body.detector_types)
 }

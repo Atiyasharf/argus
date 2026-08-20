@@ -5,14 +5,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import asyncpg
 from celery import Celery
 
-from api import crypto, custom_patterns, history, jobs, schedules
+from api import crypto, custom_patterns, custom_policies, history, jobs, schedules
 from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
 from engine.detectors.base import Match
-from engine.policy import Tier, classify_matches, overall_tier
+from engine.policy import Tier, classify_matches, load_policy_pack, overall_tier
 
 celery_app = Celery("argus", broker=REDIS_URL, backend=REDIS_URL)
 celery_app.conf.update(
@@ -65,6 +65,35 @@ def _load_custom_patterns():
     return _run_coro(custom_patterns.load_active_patterns())
 
 
+async def _resolve_policy_async(policy: str) -> Tuple[str, Dict[str, Tier]]:
+    """Same resolution api/main.py's _resolve_policy does - the task only
+    ever receives the plain `policy: str` name (task args must be JSON-safe;
+    no change to that shape), so the worker re-derives the actual tiers
+    itself rather than the endpoint passing a resolved dict through Celery.
+    A ValueError here can't actually happen in practice - the endpoint that
+    enqueued this already called _resolve_policy and would have 400'd before
+    .delay() if `policy` were neither a real pack nor a custom one - but it's
+    left uncaught rather than swallowed, since a task that hit this would
+    indicate the custom policy was deleted in the gap between enqueueing and
+    running, which should surface as a failed job, not a scan silently
+    misclassified as some fallback pack."""
+    try:
+        load_policy_pack(policy)
+        return policy, {}
+    except ValueError:
+        custom_tiers = await custom_policies.get_policy_tiers(policy)
+        if custom_tiers is None:
+            raise
+        return "default", custom_tiers
+
+
+def _resolve_policy_sync(policy: str) -> Tuple[str, Dict[str, Tier]]:
+    """Sync wrapper for the tasks that call classify_matches directly on the
+    worker's own thread (not already inside an async _run(), unlike
+    scan_db_task below) - same _run_coro bridge as _load_custom_patterns."""
+    return _run_coro(_resolve_policy_async(policy))
+
+
 def _match_dicts(matches: Sequence[Match], tiers: Sequence[Tier]) -> List[Dict[str, Any]]:
     return [
         {
@@ -88,9 +117,10 @@ def scan_file_task(self, filename: str, content_b64: str, policy: str = "default
     except ValueError as exc:
         return {"scan_id": scan_id, "error": str(exc)}
 
-    custom_defs, custom_tiers = _load_custom_patterns()
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
     matches = detect_all(text, custom_patterns=custom_defs)
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers)
     _run_coro(
         history.record_scan(
@@ -119,7 +149,8 @@ def scan_db_task(
         return {"scan_id": scan_id, "error": str(exc)}
 
     async def _run() -> Dict[str, Any]:
-        custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+        base_policy, policy_tiers = await _resolve_policy_async(policy)
+        custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
 
         try:
             conn = await asyncpg.connect(dsn)
@@ -137,7 +168,7 @@ def scan_db_task(
         finally:
             await conn.close()
 
-        tiers, overall = _classify(matches, policy, custom_tiers)
+        tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
         match_dicts = _match_dicts(matches, tiers)
         await history.record_scan(
             scan_id,
@@ -169,9 +200,10 @@ def scan_s3_task(self, bucket: str, key: str, policy: str = "default") -> Dict[s
     except ValueError as exc:
         return {"scan_id": scan_id, "error": str(exc)}
 
-    custom_defs, custom_tiers = _load_custom_patterns()
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
     matches = detect_all(text, custom_patterns=custom_defs)
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers)
     _run_coro(
         history.record_scan(
@@ -193,7 +225,8 @@ def scan_s3_prefix_task(
     self, bucket: str, prefix: str, max_objects: int, policy: str = "default"
 ) -> Dict[str, Any]:
     scan_id = self.request.id
-    custom_defs, custom_tiers = _load_custom_patterns()
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
     try:
         result = s3_connector.scan_prefix(
             bucket,
@@ -207,7 +240,7 @@ def scan_s3_prefix_task(
         return {"scan_id": scan_id, "error": str(exc)}
 
     matches = result["matches"]
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = [
         {
             "type": match.detector,

@@ -1,0 +1,58 @@
+{
+  "realm": "argus",
+  "enabled": true,
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginTheme": "argus",
+  "roles": {
+    "realm": [
+      { "name": "admin", "description": "Full access to Argus - scans, custom patterns, policy selection, scheduled scans, user management" },
+      { "name": "viewer", "description": "Read-only access to Argus - Home, History, History Detail, and Reports (including export)" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "argus-dashboard",
+      "name": "Argus Dashboard",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:3000/*"],
+      "webOrigins": ["http://localhost:3000"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*"
+      }
+    }
+  ],
+  "users": [
+    {
+      "username": "admin@argus.test",
+      "email": "admin@argus.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Argus",
+      "lastName": "Admin",
+      "credentials": [
+        { "type": "password", "value": "admin-dev-password", "temporary": false }
+      ],
+      "realmRoles": ["admin"]
+    },
+    {
+      "username": "viewer@argus.test",
+      "email": "viewer@argus.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Argus",
+      "lastName": "Viewer",
+      "credentials": [
+        { "type": "password", "value": "viewer-dev-password", "temporary": false }
+      ],
+      "realmRoles": ["viewer"]
+    }
+  ]
+}

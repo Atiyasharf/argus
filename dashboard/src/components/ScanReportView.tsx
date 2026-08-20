@@ -20,6 +20,7 @@ export default function ScanReportView({
   classification,
   source,
   createdAt,
+  triggeredBy,
   matches,
   filenamePrefix = 'argus-scan-report',
   extra,
@@ -31,6 +32,7 @@ export default function ScanReportView({
   classification: Sensitivity
   source: Record<string, unknown>
   createdAt?: string
+  triggeredBy?: string | null
   matches: ReportMatch[]
   filenamePrefix?: string
   extra?: ReactNode
@@ -57,6 +59,7 @@ export default function ScanReportView({
             <p className="text-sm text-[var(--ink-muted)]">
               {scanType} · {mode} · policy <code>{policy}</code> · {describeReportSource(source)}
               {createdAt && <> · {new Date(createdAt).toLocaleString()}</>}
+              {triggeredBy && <> · triggered by {triggeredBy}</>}
             </p>
           </div>
           <SingleScanExportButtons

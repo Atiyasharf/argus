@@ -3,8 +3,16 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from api import config
 from api.main import app
 from api.tests.test_jobs import requires_db
+
+
+# POST /scan is gated by require_role("admin") - see api/tests/test_scan.py's
+# comment. Authenticate via the shared API key for the two calls below.
+def _auth_headers(monkeypatch) -> dict:
+    monkeypatch.setattr(config, "API_KEY", "test-key")
+    return {"X-API-Key": "test-key"}
 
 
 @pytest.fixture(scope="module")
@@ -127,12 +135,14 @@ def test_invalid_pattern_id_returns_400(client):
 
 
 @requires_db
-def test_scan_applies_a_custom_pattern_end_to_end(client):
+def test_scan_applies_a_custom_pattern_end_to_end(client, monkeypatch):
     name = _unique_name()
     created = client.post("/patterns", json={"name": name, "pattern": r"EMP-\d{6}", "tier": "restricted"}).json()
 
     try:
-        resp = client.post("/scan", json={"text": "Employee record: EMP-123456"})
+        resp = client.post(
+            "/scan", json={"text": "Employee record: EMP-123456"}, headers=_auth_headers(monkeypatch)
+        )
         assert resp.status_code == 200
         body = resp.json()
         custom_matches = [m for m in body["matches"] if m["type"] == name]
@@ -145,13 +155,15 @@ def test_scan_applies_a_custom_pattern_end_to_end(client):
 
 
 @requires_db
-def test_disabled_pattern_is_not_applied_to_scans(client):
+def test_disabled_pattern_is_not_applied_to_scans(client, monkeypatch):
     name = _unique_name()
     created = client.post("/patterns", json={"name": name, "pattern": r"EMP-\d{6}", "tier": "restricted"}).json()
     client.patch(f"/patterns/{created['id']}", json={"enabled": False})
 
     try:
-        resp = client.post("/scan", json={"text": "Employee record: EMP-123456"})
+        resp = client.post(
+            "/scan", json={"text": "Employee record: EMP-123456"}, headers=_auth_headers(monkeypatch)
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert not any(m["type"] == name for m in body["matches"])

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError, createFileSchedule, createSchedule, deleteSchedule, listSchedules, updateSchedule } from '../api'
-import { POLICIES, type PolicyName, type ScheduledScan, type ScheduleScanType } from '../types'
+import type { ScheduledScan, ScheduleScanType } from '../types'
+import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
 const SCHEDULABLE_TYPES: ScheduleScanType[] = ['s3', 's3_prefix', 'db', 'file']
 
@@ -49,8 +50,9 @@ function summarizeSource(s: ScheduledScan): string {
 }
 
 function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
+  const policies = usePolicyOptions()
   const [scanType, setScanType] = useState<ScheduleScanType>('s3')
-  const [policy, setPolicy] = useState<PolicyName>('default')
+  const [policy, setPolicy] = useState<string>('default')
   const [intervalPreset, setIntervalPreset] = useState(60)
   const [customMinutes, setCustomMinutes] = useState('120')
 
@@ -154,10 +156,10 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
           Policy
           <select
             value={policy}
-            onChange={(e) => setPolicy(e.target.value as PolicyName)}
+            onChange={(e) => setPolicy(e.target.value)}
             className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-sm text-[var(--ink)]"
           >
-            {POLICIES.map((p) => (
+            {policies.map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>

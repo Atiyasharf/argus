@@ -1,9 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router'
-import { getMe } from './api'
-import type { Me } from './types'
+import { currentEmail, hasRole, initKeycloak } from './keycloak'
 import Sidebar from './components/Sidebar'
-import LoginPage from './pages/LoginPage'
 import HomePage from './pages/HomePage'
 import NewScanPage from './pages/NewScanPage'
 import JobsPage from './pages/JobsPage'
@@ -12,38 +10,47 @@ import HistoryDetailPage from './pages/HistoryDetailPage'
 import CustomPatternsPage from './pages/CustomPatternsPage'
 import ReportsPage from './pages/ReportsPage'
 import SchedulesPage from './pages/SchedulesPage'
+import IntegrationsPage from './pages/IntegrationsPage'
+import CustomPoliciesPage from './pages/CustomPoliciesPage'
+import LoginRedirectPage from './pages/LoginRedirectPage'
 
-// GET /auth/me reports one of three states (see api/auth.py's require_auth):
-// a real logged-in session, the legacy shared API key, or "open" (no user
-// account exists on this deployment yet, so nothing is required at all).
-// Only a genuine 401 - not authenticated at all - sends the browser to
-// /login; "open" is treated as authenticated-enough to render the app, which
-// is what keeps a fresh install reachable with no login wall, matching the
-// backend's own bootstrap rule.
+// The dashboard itself now requires a signed-in Keycloak session to be
+// visible at all - a deliberate change from this project's earlier
+// "open by default" dashboard (API endpoints without their own auth
+// configured are a separate, unchanged story - see api/auth.py). "checking"
+// exists so an already-signed-in visitor doesn't get bounced to /login for
+// the brief moment check-sso is still resolving.
+type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated'
+
 function AppLayout() {
-  const [me, setMe] = useState<Me | null>(null)
-  const [unauthenticated, setUnauthenticated] = useState(false)
+  const [auth, setAuth] = useState<{ status: AuthStatus; email: string | null; isAdmin: boolean }>({
+    status: 'checking',
+    email: null,
+    isAdmin: false,
+  })
 
   useEffect(() => {
     let cancelled = false
-    getMe()
-      .then((result) => {
-        if (!cancelled) setMe(result)
-      })
-      .catch(() => {
-        if (!cancelled) setUnauthenticated(true)
-      })
+    initKeycloak().then((authenticated) => {
+      if (!cancelled) {
+        setAuth({
+          status: authenticated ? 'authenticated' : 'unauthenticated',
+          email: authenticated ? currentEmail() : null,
+          isAdmin: authenticated && hasRole('admin'),
+        })
+      }
+    })
     return () => {
       cancelled = true
     }
   }, [])
 
-  if (unauthenticated) return <Navigate to="/login" replace />
-  if (me === null) return null // brief in-flight check - avoid flashing the app shell before we know
+  if (auth.status === 'checking') return null // brief in-flight check-sso - avoid flashing the dashboard before we know
+  if (auth.status === 'unauthenticated') return <Navigate to="/login" replace />
 
   return (
     <div className="flex min-h-full">
-      <Sidebar authMethod={me.auth_method} email={me.email} />
+      <Sidebar authenticated email={auth.email} isAdmin={auth.isAdmin} />
       <main className="min-w-0 flex-1 px-8 py-8">
         <div className="mx-auto max-w-6xl">
           <Outlet />
@@ -56,7 +63,6 @@ function AppLayout() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
       <Route element={<AppLayout />}>
         <Route path="/" element={<HomePage />} />
         <Route path="/scan" element={<NewScanPage />} />
@@ -66,7 +72,13 @@ export default function App() {
         <Route path="/patterns" element={<CustomPatternsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/schedules" element={<SchedulesPage />} />
+        <Route path="/integrations" element={<IntegrationsPage />} />
+        <Route path="/policies" element={<CustomPoliciesPage />} />
       </Route>
+      {/* Outside AppLayout - no Sidebar/shell needed for a page whose only
+          job is to immediately redirect to Keycloak's own hosted login form. */}
+      <Route path="/login" element={<LoginRedirectPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )
 }

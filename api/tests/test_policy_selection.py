@@ -1,12 +1,24 @@
 from fastapi.testclient import TestClient
 
+from api import config
 from api.main import app
 
 client = TestClient(app)
 
 
-def test_scan_defaults_to_default_policy():
-    response = client.post("/scan", json={"text": "Call me on 0300-1234567 anytime."})
+# POST /scan is gated by require_role("admin") - see api/tests/test_scan.py's
+# comment. Authenticate via the shared API key for every call to it below;
+# the other /scan/* endpoints in this file are unaffected (still on
+# require_api_key) and unchanged.
+def _auth_headers(monkeypatch) -> dict:
+    monkeypatch.setattr(config, "API_KEY", "test-key")
+    return {"X-API-Key": "test-key"}
+
+
+def test_scan_defaults_to_default_policy(monkeypatch):
+    response = client.post(
+        "/scan", json={"text": "Call me on 0300-1234567 anytime."}, headers=_auth_headers(monkeypatch)
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["policy"] == "default"
@@ -21,8 +33,12 @@ def test_scan_defaults_to_default_policy():
     assert body["classification"] == "internal"
 
 
-def test_scan_with_telecom_policy_elevates_mobile_number():
-    response = client.post("/scan?policy=telecom", json={"text": "Call me on 0300-1234567 anytime."})
+def test_scan_with_telecom_policy_elevates_mobile_number(monkeypatch):
+    response = client.post(
+        "/scan?policy=telecom",
+        json={"text": "Call me on 0300-1234567 anytime."},
+        headers=_auth_headers(monkeypatch),
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["policy"] == "telecom"
@@ -31,17 +47,21 @@ def test_scan_with_telecom_policy_elevates_mobile_number():
     assert body["classification"] == "restricted"
 
 
-def test_scan_with_banking_policy_elevates_ntn():
+def test_scan_with_banking_policy_elevates_ntn(monkeypatch):
     # A bare 7-digit number with FBR/NTN context nearby.
-    response = client.post("/scan?policy=banking", json={"text": "NTN on file: 1234567."})
+    response = client.post(
+        "/scan?policy=banking", json={"text": "NTN on file: 1234567."}, headers=_auth_headers(monkeypatch)
+    )
     assert response.status_code == 200
     body = response.json()
     ntn_matches = [m for m in body["matches"] if m["type"] == "NTN"]
     assert ntn_matches[0]["sensitivity"] == "restricted"
 
 
-def test_scan_rejects_unknown_policy():
-    response = client.post("/scan?policy=nonexistent", json={"text": "hello"})
+def test_scan_rejects_unknown_policy(monkeypatch):
+    response = client.post(
+        "/scan?policy=nonexistent", json={"text": "hello"}, headers=_auth_headers(monkeypatch)
+    )
     assert response.status_code == 400
     assert "Unknown policy pack" in response.json()["detail"]
 

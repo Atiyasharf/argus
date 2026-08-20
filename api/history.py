@@ -20,9 +20,19 @@ CREATE TABLE IF NOT EXISTS scan_history (
     match_count INTEGER NOT NULL,
     source JSONB NOT NULL DEFAULT '{}'::jsonb,
     matches JSONB NOT NULL DEFAULT '[]'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    triggered_by TEXT
 )
 """
+# Covers deployments whose scan_history table already existed before
+# triggered_by was added - CREATE TABLE IF NOT EXISTS only applies the full
+# schema above to a *new* table (same reasoning as jobs.py's
+# _ALTER_ADD_RETRIED_FROM_SQL). Nullable and untyped beyond TEXT on purpose:
+# it holds either a Keycloak user's email or the literal string "api-key" (see
+# POST /scan in api/main.py) or NULL for every scan-submission endpoint not
+# yet migrated to role-based auth (claude_code_user_management_prompt.md's
+# Phase A covers POST /scan only).
+_ALTER_ADD_TRIGGERED_BY_SQL = "ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS triggered_by TEXT"
 _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_scan_history_created_at ON scan_history (created_at DESC)"
 
 # Schema is per-database, not per-connection, so this only needs to happen once per
@@ -37,6 +47,7 @@ async def _ensure_schema(conn: asyncpg.pool.PoolConnectionProxy) -> None:
     if _schema_ready:
         return
     await conn.execute(_CREATE_TABLE_SQL)
+    await conn.execute(_ALTER_ADD_TRIGGERED_BY_SQL)
     await conn.execute(_CREATE_INDEX_SQL)
     _schema_ready = True
 
@@ -66,6 +77,7 @@ async def record_scan(
     classification: str,
     matches: Sequence[Dict[str, Any]],
     source: Dict[str, Any],
+    triggered_by: Optional[str] = None,
 ) -> None:
     """Fire-and-forget audit write. Never raises - a history-recording failure
     must not take down the actual scan response the caller is waiting on."""
@@ -88,8 +100,9 @@ async def record_scan(
 
             await conn.execute(
                 """
-                INSERT INTO scan_history (id, scan_type, mode, policy, classification, match_count, source, matches)
-                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)
+                INSERT INTO scan_history
+                    (id, scan_type, mode, policy, classification, match_count, source, matches, triggered_by)
+                VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9)
                 ON CONFLICT (id) DO NOTHING
                 """,
                 uuid.UUID(scan_id),
@@ -100,6 +113,7 @@ async def record_scan(
                 len(stripped),
                 json.dumps(source),
                 json.dumps(stripped),
+                triggered_by,
             )
     except Exception:
         logger.exception("Could not write scan history")
@@ -120,7 +134,7 @@ async def list_scans(limit: int = 50, scan_type: Optional[str] = None) -> List[D
     pool = await get_pool()
     async with pool.acquire() as conn:
         await _ensure_schema(conn)
-        columns = "id, scan_type, mode, policy, classification, match_count, source, created_at"
+        columns = "id, scan_type, mode, policy, classification, match_count, source, created_at, triggered_by"
         if scan_type:
             rows = await conn.fetch(
                 f"SELECT {columns} FROM scan_history WHERE scan_type = $1 ORDER BY created_at DESC LIMIT $2",

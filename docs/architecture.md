@@ -47,16 +47,25 @@ api/
   history.py        Postgres-backed scan_history table: record/list/get, never stores matched text
   jobs.py           Postgres-backed jobs table: records what was submitted, not its status (see below)
   db.py             shared asyncpg.Pool, keyed by event loop - see Connection pooling
-  auth.py           require_api_key dependency - gates every endpoint except /health - see Authentication
-  config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS, API_KEY)
+  auth.py           require_api_key (all endpoints but /health) + require_role (Keycloak, POST /scan +
+                    /integrations only) - see Authentication
+  integrations.py   Postgres-backed integrations table: per-third-party API keys, independently
+                    issued/revoked - see Third-party integration keys
+  config.py         shared env-var reads (S3_*, REDIS_URL, DATABASE_URL, SCAN_HISTORY_RETENTION_DAYS,
+                    API_KEY, KEYCLOAK_*)
   tests/
 policies/
   default.yaml      baseline pack, used when no `policy` query param is given
   banking.yaml, telecom.yaml, government.yaml, healthcare.yaml
                     industry packs (real statutory backing, engineering-judgment tiers) - see policies/README.md
+deploy/
+  keycloak/
+    argus-realm.json  hand-authored Keycloak realm export (roles admin/viewer, client argus-dashboard,
+                      two dev/test seed users) - auto-imported by the `keycloak` compose service
 dashboard/
   src/
     api.ts            fetch wrapper - all calls go through /api (proxied by nginx or Vite dev proxy)
+    keycloak.ts        one keycloak-js instance, check-sso on startup - see Authentication
     types.ts           mirrors the API's response shapes; HistoryMatch deliberately has no `text` field
     pages/             NewScanPage, JobsPage, HistoryListPage, HistoryDetailPage
     components/        NavBar, SensitivityBadge, ConfidenceBadge, MatchesTable
@@ -561,16 +570,10 @@ reach the API at all — no login, no key, nothing. `require_api_key` (a FastAPI
 read from the `API_KEY` env var (`api/config.py`) and checked against the request's `X-API-Key` header.
 
 - **Unset `API_KEY` disables auth entirely — deliberately, not an oversight.** Local development and the
-  existing test suite (177 tests at the time this was added) never set up any auth, and breaking all of
-  them to force a key would have been a bigger regression than the gap this closes. A real deployment sets
-  `API_KEY` (see the commented-out line in `docker-compose.dev.yml`) and gets it enforced; leaving it unset
-  is an explicit choice by whoever runs the deployment, not a silent default that ships insecure without
-  the operator knowing they need to act.
-- **A single shared key, not per-user accounts.** Chosen over a full login/JWT system because Argus is
-  self-hosted per organization, not a multi-tenant SaaS product — the threat model this closes is "keep
-  the API from being open to the whole internet/network," not "distinguish which employee did what."
-  Multi-user identity is a real, separate feature that can be layered on later if it's ever needed; this
-  pass deliberately didn't conflate the two.
+  existing test suite never set up any auth, and breaking all of them to force a key would have been a
+  bigger regression than the gap this closes. A real deployment sets `API_KEY` (see the commented-out line
+  in `docker-compose.dev.yml`) and gets it enforced; leaving it unset is an explicit choice by whoever runs
+  the deployment, not a silent default that ships insecure without the operator knowing they need to act.
 - **`hmac.compare_digest`, not `==`, for the key comparison** — avoids a timing side channel that could let
   an attacker narrow down a guessed key by how long a wrong-prefix comparison takes to fail.
 - **`api/auth.py` reads `config.API_KEY` dynamically inside the dependency function**, not via `from
@@ -578,7 +581,7 @@ read from the `API_KEY` env var (`api/config.py`) and checked against the reques
   never see a later change, which specifically would have broken `api/tests/test_auth.py`'s
   `monkeypatch.setattr(config, "API_KEY", ...)` pattern (the same pattern `api/history.py` and
   `api/jobs.py`'s tests already relied on for their own module-level config values).
-- **The dashboard** stores its copy of the key in the browser's `localStorage` (`NavBar`'s "API key"
+- **The dashboard** stores its copy of the key in the browser's `localStorage` (`Sidebar`'s "API key"
   field), not baked into the built JS bundle at Docker build time — this means an operator can set or
   rotate the key without rebuilding the `dashboard` container. It's a single shared secret for the whole
   deployment, not a per-user one, so browser-visible storage is an acceptable tradeoff for the operational
@@ -586,6 +589,103 @@ read from the `API_KEY` env var (`api/config.py`) and checked against the reques
   automatically when one is set; a 401 surfaces through the same `ApiError`/inline-banner path every other
   error already uses; a missing/wrong key returns FastAPI's own `{"detail": "Missing or invalid API key"}`
   body, so the message needs no special-casing to reach the user.
+
+### Keycloak + role enforcement (`require_role`, added 2026-08-19)
+
+A single shared key can't distinguish which human took an action, and can't express "some people should
+only be able to read, not scan" — both real requirements once Argus is used by more than one person per
+deployment. Rather than build another bespoke login system (a custom email/password/session system was
+built and then discarded the same week, once it became clear real RBAC was the actual ask), Argus now
+delegates identity to a self-hosted **Keycloak** instance (`deploy/keycloak/` — realm `argus`, hand-authored
+and checked into `deploy/keycloak/argus-realm.json`, auto-imported by `start-dev --import-realm` on every
+`docker compose up`, so a fresh checkout has a working realm with no manual setup). The realm defines two
+roles, `admin` and `viewer`, and one public SPA client, `argus-dashboard` (PKCE S256, no client secret —
+appropriate for a browser-only client that never runs server-side code).
+
+- **`require_role(role: str)`** (`api/auth.py`) is a dependency *factory*, mirroring the shape of
+  `require_api_key` but returning a fresh dependency per call so different routes can require different
+  roles. As of this pass it gates exactly one endpoint, `POST /scan` (`require_role("admin")`) — the spec
+  this was built against explicitly asked to prove the pattern end-to-end on one endpoint before rolling it
+  out further; the other ~24 endpoints are still on `require_api_key` alone (see below for what that means
+  once Keycloak exists alongside it).
+- **Precedence when both a valid `X-API-Key` and a Bearer token could apply: the API key wins, and the
+  token is never even inspected.** `require_role`'s dependency checks `api_key_valid(key)` first and
+  returns immediately if it passes — a Keycloak token is only decoded/verified when no valid API key was
+  presented. This matters for `triggered_by` (below): if both are sent, the row records `"api-key"`, not
+  the token's identity.
+- **No "open by default" fallback on `POST /scan` specifically** — a deliberate asymmetry from every other
+  endpoint in this API (which still fully inherits `require_api_key`'s "unset `API_KEY` = wide open"
+  behavior). The endpoint chosen to prove role enforcement always requires a real credential (a valid API
+  key *or* a valid, correctly-scoped token); demonstrating that enforcement actually works, not staying
+  consistent with the rest of the API's dev-friendly default, is the point of this one endpoint.
+- **Token verification** (`decode_keycloak_token`) uses `PyJWT`'s `PyJWKClient` to fetch and cache the
+  realm's published JWKS, verifies the RS256 signature and the `iss` (issuer) claim, and confirms `azp`
+  (authorized party) equals `argus-dashboard` — i.e. that this token was actually issued for the Argus
+  dashboard client, not some other client sharing the realm. **`azp` is checked instead of the more usual
+  `aud` (audience)**: Keycloak only populates `aud` beyond the default `"account"` if the client has a
+  custom Audience protocol mapper configured, which this realm deliberately doesn't set up, to keep the
+  realm JSON minimal; `azp` is present on every token by default and carries the same information for a
+  single-client realm like this one.
+- **Two different URLs for two different purposes — `KEYCLOAK_URL` vs `KEYCLOAK_ISSUER_URL`** (both in
+  `api/config.py`). The `api`/`worker` containers reach Keycloak internally at `http://keycloak:8080`
+  (`KEYCLOAK_URL`, used only to fetch the JWKS) — but a token's `iss` claim reflects the Host header of
+  whoever *requested* the token, which is the dashboard, talking to Keycloak's browser-facing address,
+  `http://localhost:8080`. Verifying `iss` against the internal address would reject every real
+  browser-issued token; `KEYCLOAK_ISSUER_URL` (defaulting to `KEYCLOAK_URL` when unset, which happens to be
+  correct when both are reached the same way — e.g. running the test suite from the host) exists
+  specifically to keep these two addresses independently configurable. Found by live-verifying against the
+  real Docker stack after the in-process test suite (which never round-trips through the container's own
+  env vars) passed cleanly.
+- **`triggered_by`** (`scan_history.triggered_by`, nullable `TEXT`, `api/history.py`): populated with the
+  Keycloak token's `email` claim when a scan was authenticated via a token, or the literal string
+  `"api-key"` for the shared-key path, or left `NULL` for every scan-submission endpoint not yet migrated
+  to `require_role`. Shown in the dashboard's History list and detail views.
+- **Dashboard** (`dashboard/src/keycloak.ts`): one `keycloak-js` instance, initialized once at app startup
+  with `onLoad: 'check-sso'` — this picks up an *existing* Keycloak session silently but never forces a
+  redirect, so the dashboard stays fully usable with nobody signed in, matching local dev's
+  open-by-default posture everywhere else. `api.ts`'s `request()` attaches `Authorization: Bearer <token>`
+  to every request whenever a token is present — harmless for endpoints still on `require_api_key` alone,
+  since that dependency only ever looks at `X-API-Key` and ignores `Authorization` entirely.
+- **Deferred, not forgotten**: rolling `require_role` out to the rest of the Admin/Viewer endpoint matrix,
+  an Admin-only "Users" page (list/invite/change-role/remove, as a thin wrapper over Keycloak's own admin
+  API), and `triggered_by` on every scan-submission path rather than just `POST /scan`.
+
+### Third-party integration keys (`api/integrations.py`, added 2026-08-20)
+
+The shared `API_KEY` answers "keep the API from being wide open," but not "which third-party system did
+this" (every such scan's `triggered_by` just said the literal string `"api-key"`) or "let me revoke just
+this one integration" (revoking meant rotating the key for everyone). A new `integrations` table gives each
+third party (the motivating example: an email server that wants to classify its own data) its own key,
+independently issued and revoked, without touching the shared key or requiring a real Keycloak account.
+
+- **`integrations` table**: `id`, `name`, `key_hash` (unique), `created_at`, `last_used_at` (nullable,
+  bumped on every successful use), `revoked_at` (nullable — revoking sets this rather than deleting the row,
+  so a revoked integration's past `triggered_by` history stays attributable to a name, not an orphaned id).
+- **Key format and storage**: `argus_` + `secrets.token_urlsafe(32)` — the `argus_` prefix is the same
+  recognizable-provider-prefix idea the [Custom Patterns](#custom-patterns-apicustom_patternspy) engine
+  already looks for from other providers (a nice side effect: Argus's own scanner would recognize its *own*
+  leaked keys). Stored as a **SHA-256 hash**, not bcrypt — this is a high-entropy random token being looked
+  up by exact value, not a human-chosen password that needs stretching against guessing, so a plain fast
+  hash is the correct tool, not the password-hashing one. The plaintext key exists exactly once, in
+  `create_integration`'s return value — never stored, never retrievable again after that response.
+- **Same trust level as the shared API key, deliberately**: `require_api_key` and `require_role` both try
+  `integrations.resolve_key(key)` after the shared-key check fails. A valid integration key bypasses role
+  checks entirely, same as the shared key already does — there's no per-integration permission scoping in
+  this pass (which endpoints/roles an integration is limited to). Building a second RBAC system for
+  integrations, on top of the one Keycloak already provides for humans, was judged not worth it until a real
+  need for scoped integrations shows up.
+- **Admin-only management endpoints** (`POST`/`GET /integrations`, `DELETE /integrations/{id}`) use
+  `require_role("admin")` directly — these are new endpoints, not part of the 24 deliberately left on
+  `require_api_key` from the Keycloak pass above, so there was no "existing endpoint" migration boundary to
+  respect for them.
+- **`POST /scan`'s `triggered_by`** extends from `principal.get("email") if principal else "api-key"` to
+  also check `principal.get("integration")` — an integration-authenticated scan records the integration's
+  *name*, not the generic `"api-key"` string, e.g. `"Email server integration"`.
+- **Dashboard**: `keycloak.ts` gained `hasRole(role)` — the dashboard had no role-awareness at all before
+  this (only `currentEmail()`). The "Integrations" nav item/page only appears when the signed-in user's
+  token carries the `admin` role — the first role-gated UI in this dashboard, and convenience only, not the
+  actual security boundary (`require_role("admin")` on the API is what actually enforces it; navigating to
+  `/integrations` directly without the role just gets 403s from every API call the page makes).
 
 ## Async execution (`api/tasks.py`)
 

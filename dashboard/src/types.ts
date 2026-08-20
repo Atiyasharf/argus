@@ -73,6 +73,10 @@ export interface ScanHistorySummary {
   match_count: number
   source: Record<string, unknown>
   created_at: string
+  /** Keycloak login (email) if a token authenticated POST /scan, "api-key" for
+   * the shared-key path, or null - either not yet migrated to require_role,
+   * or an older row from before this column existed. */
+  triggered_by: string | null
 }
 
 export interface ScanHistoryDetail extends ScanHistorySummary {
@@ -109,6 +113,37 @@ export interface CustomPattern {
   created_at: string
 }
 
+/** A third-party API key (api/integrations.py) - a third party (e.g. an
+ * email server) authenticates its own calls to /scan* with this instead of
+ * the shared X-API-Key, so scan_history.triggered_by can attribute a scan to
+ * this integration by name, and it can be revoked independently without
+ * rotating the shared key. `api_key` is populated by the API only once, on
+ * creation - it's never stored server-side and never returned again. */
+export interface Integration {
+  id: string
+  name: string
+  created_at: string
+  last_used_at: string | null
+  revoked: boolean
+}
+
+/** A user-authored policy pack (api/custom_policies.py), alongside the
+ * built-in packs in `POLICIES` below. `tiers` is a *partial*
+ * detector-type -> sensitivity map - any detector type left out falls back
+ * to the "default" pack's own tier for it, not to "restricted"; this is
+ * what lets someone start from the baseline and only override what they
+ * actually care about instead of filling in every detector type. */
+export interface CustomPolicy {
+  id: string
+  name: string
+  tiers: Partial<Record<string, Sensitivity>>
+  created_at: string
+}
+
+export interface IntegrationCreated extends Integration {
+  api_key: string
+}
+
 /** A recurring scan config (api/schedules.py) - fires on `interval_minutes`
  * via a Celery Beat poll, showing up as a normal job/history row each time
  * (see last_job_id). `config` holds the non-secret per-type fields (bucket/
@@ -132,22 +167,5 @@ export interface ScheduledScan {
   last_run_error: string | null
   last_job_id: string | null
   next_run_at: string
-  created_at: string
-}
-
-/** "session" = a real logged-in user (api/sessions.py); "api_key" =
- * authenticated via the legacy shared X-API-Key; "open" = no user account
- * exists on this deployment yet, so nothing is required at all (see
- * api/auth.py's require_auth). */
-export type AuthMethod = 'session' | 'api_key' | 'open'
-
-export interface Me {
-  email: string | null
-  auth_method: AuthMethod
-}
-
-export interface User {
-  id: string
-  email: string
   created_at: string
 }

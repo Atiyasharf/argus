@@ -77,6 +77,7 @@ export default function HistoryDetailPage() {
           classification={scan.classification}
           source={scan.source}
           createdAt={scan.created_at}
+          triggeredBy={scan.triggered_by}
           matches={scan.matches}
           filenamePrefix={`argus-scan-${scan.id}`}
           extra={

@@ -16,10 +16,23 @@ services:
       #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
       #   Must match the `worker` service's value below. Unset = db schedules
       #   are rejected with a clear error; s3/s3_prefix/file schedules still work.
+      # Internal (container-to-container) URL of Keycloak, used to fetch its
+      # JWKS for verifying tokens (see api/auth.py). Not the same as the
+      # browser-facing http://localhost:8080 the dashboard redirects to.
+      KEYCLOAK_URL: http://keycloak:8080
+      # Tokens minted for the dashboard carry an `iss` claim of
+      # http://localhost:8080 (Keycloak derives it from the Host header of
+      # whoever requested the token, not from KEYCLOAK_URL above) - this must
+      # match exactly or every real token fails issuer verification.
+      KEYCLOAK_ISSUER_URL: http://localhost:8080
+      KEYCLOAK_REALM: argus
+      KEYCLOAK_CLIENT_ID: argus-dashboard
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      keycloak:
         condition: service_healthy
     volumes:
       - ../engine:/app/engine
@@ -37,15 +50,46 @@ services:
       # SCHEDULE_ENCRYPTION_KEY: change-me   # must match the `api` service's
       #   value above - this is the process that decrypts a scheduled db
       #   scan's DSN when firing it (see api/tasks.py's poll_scheduled_scans).
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ISSUER_URL: http://localhost:8080
+      KEYCLOAK_REALM: argus
+      KEYCLOAK_CLIENT_ID: argus-dashboard
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      keycloak:
+        condition: service_healthy
     volumes:
       - ../engine:/app/engine
       - ../api:/app/api
       - ../policies:/app/policies
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --import-realm
+    environment:
+      # Keycloak's own admin console credentials - unrelated to the two
+      # dev/test Argus realm users (admin@argus.test/viewer@argus.test)
+      # seeded by ../deploy/keycloak/argus-realm.json.
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak/argus-realm.json:/opt/keycloak/data/import/argus-realm.json
+      # Custom login theme matching the dashboard's own look (see
+      # ./keycloak/themes/argus/login) - referenced by argus-realm.json's
+      # top-level "loginTheme": "argus".
+      - ./keycloak/themes/argus:/opt/keycloak/themes/argus
+    healthcheck:
+      # No curl/wget in this image - a bare TCP-connect check is enough to
+      # know the HTTP listener is up.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   beat:
     build:

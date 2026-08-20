@@ -85,6 +85,7 @@ export default function HistoryListPage() {
                 <th className="px-3 py-2">Policy</th>
                 <th className="px-3 py-2">Matches</th>
                 <th className="px-3 py-2">Classification</th>
+                <th className="px-3 py-2">Triggered by</th>
                 <th className="px-3 py-2">Report</th>
               </tr>
             </thead>
@@ -113,6 +114,7 @@ export default function HistoryListPage() {
                   <td className="px-3 py-2">
                     <SensitivityBadge tier={row.classification} />
                   </td>
+                  <td className="px-3 py-2 text-[var(--ink-muted)]">{row.triggered_by ?? '—'}</td>
                   <td className="px-3 py-2">
                     <RowExportButtons scan={row} />
                   </td>

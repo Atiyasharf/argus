@@ -4,16 +4,17 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import asyncpg
 from celery.result import AsyncResult
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, Security, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from api import custom_patterns, history, jobs, schedules, sessions, users
-from api.auth import SESSION_COOKIE_NAME, api_key_header, api_key_valid, require_auth
-from api.config import S3_ENDPOINT_URL, S3_REGION_NAME, SESSION_COOKIE_SECURE
+from api import custom_patterns, custom_policies, history, integrations, jobs, schedules
+from api.auth import require_api_key, require_role
+from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
 from api.custom_patterns import InvalidCustomPattern
+from api.custom_policies import InvalidCustomPolicy
+from api.integrations import InvalidIntegration
 from api.schedules import InvalidSchedule
-from api.users import InvalidUser
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
 from engine.connectors import file as file_connector
@@ -139,6 +140,7 @@ class ScanHistorySummary(BaseModel):
     match_count: int
     source: dict
     created_at: str
+    triggered_by: Optional[str] = None
 
 
 class ScanHistoryDetail(ScanHistorySummary):
@@ -225,30 +227,52 @@ class ScheduleListResponse(BaseModel):
     schedules: List[ScheduleResponse]
 
 
-class RegisterRequest(BaseModel):
-    email: str
-    password: str
+class IntegrationCreateRequest(BaseModel):
+    name: str
 
 
-class LoginRequest(BaseModel):
-    email: str
-    password: str
-    remember_me: bool = False
-
-
-class UserResponse(BaseModel):
+class IntegrationResponse(BaseModel):
     id: str
-    email: str
+    name: str
+    created_at: str
+    last_used_at: Optional[str] = None
+    revoked: bool
+
+
+class IntegrationCreatedResponse(IntegrationResponse):
+    # Only ever populated on the response to the create call itself - the
+    # plaintext key is never stored (see api/integrations.py) and can't be
+    # retrieved again after this.
+    api_key: str
+
+
+class IntegrationListResponse(BaseModel):
+    integrations: List[IntegrationResponse]
+
+
+class CustomPolicyCreateRequest(BaseModel):
+    name: str
+    tiers: Dict[str, str] = {}
+
+
+class CustomPolicyUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    tiers: Optional[Dict[str, str]] = None
+
+
+class CustomPolicyResponse(BaseModel):
+    id: str
+    name: str
+    tiers: Dict[str, str]
     created_at: str
 
 
-class MeResponse(BaseModel):
-    email: Optional[str] = None
-    # "session" = a real logged-in user; "api_key" = authenticated via the
-    # legacy shared X-API-Key; "open" = no user account exists on this
-    # deployment yet, so nothing is required at all (see api/auth.py's
-    # require_auth for why "open" is a real, intentional state and not a bug).
-    auth_method: str
+class CustomPolicyListResponse(BaseModel):
+    policies: List[CustomPolicyResponse]
+
+
+class DetectorTypesResponse(BaseModel):
+    detector_types: List[str]
 
 
 def _classify(
@@ -277,12 +301,23 @@ def _match_dicts(
     return result
 
 
-def _validate_policy(policy: str) -> None:
-    """Fail fast on an unknown policy pack name, before doing any scan work."""
+async def _resolve_policy(policy: str) -> Tuple[str, Dict[str, Tier]]:
+    """Fails fast on an unknown policy pack name, before doing any scan work.
+    Returns (base_pack_name, extra_custom_tiers): base_pack_name is always a
+    real YAML pack ("default" when `policy` is a custom, DB-backed policy -
+    see api/custom_policies.py); extra_custom_tiers is that custom policy's
+    own (possibly partial) tiers dict to merge into custom_tiers, empty for a
+    built-in pack. The engine itself (engine/policy.py) never needs to know a
+    custom policy exists - custom_tiers is already its extension point,
+    previously only ever populated from custom *pattern* tiers."""
     try:
         load_policy_pack(policy)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        return policy, {}
+    except ValueError:
+        custom_tiers = await custom_policies.get_policy_tiers(policy)
+        if custom_tiers is None:
+            raise HTTPException(status_code=400, detail=f"Unknown policy pack: {policy!r}")
+        return "default", custom_tiers
 
 
 @app.get("/health")
@@ -290,15 +325,32 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-@app.post("/scan", response_model=ScanResponse, dependencies=[Depends(require_auth)])
-async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
-    _validate_policy(policy)
-    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+@app.post("/scan", response_model=ScanResponse)
+async def scan(
+    request: ScanRequest,
+    policy: str = "default",
+    principal: Optional[dict] = Depends(require_role("admin")),
+) -> ScanResponse:
+    # The one endpoint migrated to Keycloak role enforcement so far (see
+    # claude_code_user_management_prompt.md) - require_role("admin") replaces
+    # require_api_key here specifically, with no "open by default" fallback,
+    # since demonstrating real enforcement is the point of this slice. Every
+    # other scan-submission endpoint is unchanged this pass.
+    base_policy, policy_tiers = await _resolve_policy(policy)
+    custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
     matches = detect_all(request.text, custom_patterns=custom_defs)
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
-    await history.record_scan(scan_id, "text", "sync", policy, overall.value, match_dicts, source={})
+    if principal and principal.get("email"):
+        triggered_by = principal["email"]
+    elif principal and principal.get("integration"):
+        triggered_by = principal["integration"]
+    else:
+        triggered_by = "api-key"
+    await history.record_scan(
+        scan_id, "text", "sync", policy, overall.value, match_dicts, source={}, triggered_by=triggered_by
+    )
     return ScanResponse(
         scan_id=scan_id,
         policy=policy,
@@ -307,18 +359,18 @@ async def scan(request: ScanRequest, policy: str = "default") -> ScanResponse:
     )
 
 
-@app.post("/scan/file", response_model=FileScanResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/file", response_model=FileScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_file(file: UploadFile = File(...), policy: str = "default") -> FileScanResponse:
-    _validate_policy(policy)
+    base_policy, policy_tiers = await _resolve_policy(policy)
     content = await file.read()
     try:
         text = file_connector.extract_text(file.filename or "", content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
     matches = detect_all(text, custom_patterns=custom_defs)
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -333,7 +385,7 @@ async def scan_file(file: UploadFile = File(...), policy: str = "default") -> Fi
     )
 
 
-@app.post("/scan/file/async", response_model=JobResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/file/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_file_async(file: UploadFile = File(...), policy: str = "default") -> JobResponse:
     content = await file.read()
     if len(content) > MAX_ASYNC_FILE_BYTES:
@@ -341,14 +393,14 @@ async def scan_file_async(file: UploadFile = File(...), policy: str = "default")
             status_code=400,
             detail=f"File is {len(content)} bytes, exceeds the {MAX_ASYNC_FILE_BYTES}-byte async scan limit",
         )
-    _validate_policy(policy)
+    await _resolve_policy(policy)
     content_b64 = base64.b64encode(content).decode("ascii")
     task = scan_file_task.delay(file.filename or "", content_b64, policy)
     await jobs.record_job(task.id, "file", policy, source={"filename": file.filename or ""})
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/s3", response_model=S3ScanResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/s3", response_model=S3ScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResponse:
     # `async def`, with the blocking boto3 call explicitly pushed onto a thread via
     # run_in_threadpool - boto3 itself has no async client, so this is the one part
@@ -357,7 +409,7 @@ async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResp
     # it share the same connection pool as every other endpoint (see api/db.py) -
     # a plain `def` here would run in FastAPI's threadpool with no event loop of
     # its own, needing a fresh one (and thus a fresh, unshared pool) per call.
-    _validate_policy(policy)
+    base_policy, policy_tiers = await _resolve_policy(policy)
     try:
         text = await run_in_threadpool(
             s3_connector.fetch_object_text,
@@ -369,9 +421,9 @@ async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResp
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
     matches = detect_all(text, custom_patterns=custom_defs)
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers)
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -393,19 +445,19 @@ async def scan_s3(request: S3ScanRequest, policy: str = "default") -> S3ScanResp
     )
 
 
-@app.post("/scan/s3/async", response_model=JobResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/s3/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3_async(request: S3ScanRequest, policy: str = "default") -> JobResponse:
-    _validate_policy(policy)
+    await _resolve_policy(policy)
     task = scan_s3_task.delay(request.bucket, request.key, policy)
     await jobs.record_job(task.id, "s3", policy, source={"bucket": request.bucket, "key": request.key})
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/s3/prefix/async", response_model=JobResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/s3/prefix/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "default") -> JobResponse:
     # Async only: scanning a whole prefix is exactly the kind of work the queue
     # exists for, and /scan/s3 stays simple for the single-object case.
-    _validate_policy(policy)
+    await _resolve_policy(policy)
     task = scan_s3_prefix_task.delay(request.bucket, request.prefix, request.max_objects, policy)
     await jobs.record_job(
         task.id,
@@ -416,7 +468,7 @@ async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "defa
     return JobResponse(job_id=task.id)
 
 
-@app.post("/scan/db", response_model=DbScanResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/db", response_model=DbScanResponse, dependencies=[Depends(require_api_key)])
 async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResponse:
     try:
         db_connector.validate_identifier(request.table)
@@ -424,9 +476,9 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
             db_connector.validate_identifier(column)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    _validate_policy(policy)
+    base_policy, policy_tiers = await _resolve_policy(policy)
 
-    custom_defs, custom_tiers = await custom_patterns.load_active_patterns()
+    custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
 
     try:
         conn = await asyncpg.connect(request.dsn)
@@ -444,7 +496,7 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
     finally:
         await conn.close()
 
-    tiers, overall = _classify(matches, policy, custom_tiers)
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers, extra=lambda m: {"column": m.metadata["column"], "row": m.metadata["row"]})
     scan_id = str(uuid.uuid4())
     await history.record_scan(
@@ -467,7 +519,7 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
     )
 
 
-@app.post("/scan/db/async", response_model=JobResponse, dependencies=[Depends(require_auth)])
+@app.post("/scan/db/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
 async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobResponse:
     try:
         db_connector.validate_identifier(request.table)
@@ -475,7 +527,7 @@ async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobR
             db_connector.validate_identifier(column)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    _validate_policy(policy)
+    await _resolve_policy(policy)
 
     task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit, policy)
     # No DSN in source, same convention as history.record_scan's DB source metadata.
@@ -518,7 +570,7 @@ def _job_has_failed(result: AsyncResult) -> bool:
 _RETRYABLE_SCAN_TYPES = {"s3", "s3_prefix"}
 
 
-@app.post("/jobs/{job_id}/retry", response_model=RetryJobResponse, dependencies=[Depends(require_auth)])
+@app.post("/jobs/{job_id}/retry", response_model=RetryJobResponse, dependencies=[Depends(require_api_key)])
 async def retry_job(job_id: str) -> RetryJobResponse:
     try:
         uuid.UUID(job_id)
@@ -535,7 +587,7 @@ async def retry_job(job_id: str) -> RetryJobResponse:
     scan_type = row["scan_type"]
     policy = row["policy"]
     source = row["source"]
-    _validate_policy(policy)
+    await _resolve_policy(policy)
 
     if scan_type not in _RETRYABLE_SCAN_TYPES:
         culprit = "the uploaded file content" if scan_type == "file" else "the database DSN"
@@ -559,7 +611,7 @@ async def retry_job(job_id: str) -> RetryJobResponse:
     return RetryJobResponse(job_id=task.id, retried_from=job_id)
 
 
-@app.get("/jobs", response_model=JobListResponse, dependencies=[Depends(require_auth)])
+@app.get("/jobs", response_model=JobListResponse, dependencies=[Depends(require_api_key)])
 async def list_jobs(limit: int = 50) -> JobListResponse:
     limit = max(1, min(limit, 200))
     rows = await jobs.list_jobs(limit=limit)
@@ -581,7 +633,7 @@ async def list_jobs(limit: int = 50) -> JobListResponse:
     return JobListResponse(jobs=summaries)
 
 
-@app.get("/jobs/{job_id}", response_model=JobStatusResponse, dependencies=[Depends(require_auth)])
+@app.get("/jobs/{job_id}", response_model=JobStatusResponse, dependencies=[Depends(require_api_key)])
 def get_job(job_id: str) -> JobStatusResponse:
     result = AsyncResult(job_id, app=celery_app)
     status = result.status.lower()
@@ -593,14 +645,14 @@ def get_job(job_id: str) -> JobStatusResponse:
     return JobStatusResponse(job_id=job_id, status=status, result=payload)
 
 
-@app.get("/scans", response_model=ScanHistoryListResponse, dependencies=[Depends(require_auth)])
+@app.get("/scans", response_model=ScanHistoryListResponse, dependencies=[Depends(require_api_key)])
 async def list_scan_history(limit: int = 50, scan_type: Optional[str] = None) -> ScanHistoryListResponse:
     limit = max(1, min(limit, 200))
     rows = await history.list_scans(limit=limit, scan_type=scan_type)
     return ScanHistoryListResponse(scans=[ScanHistorySummary(**row) for row in rows])
 
 
-@app.get("/scans/{scan_id}", response_model=ScanHistoryDetail, dependencies=[Depends(require_auth)])
+@app.get("/scans/{scan_id}", response_model=ScanHistoryDetail, dependencies=[Depends(require_api_key)])
 async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
     try:
         uuid.UUID(scan_id)
@@ -613,7 +665,7 @@ async def get_scan_history(scan_id: str) -> ScanHistoryDetail:
     return ScanHistoryDetail(**row)
 
 
-@app.delete("/scans/{scan_id}", dependencies=[Depends(require_auth)])
+@app.delete("/scans/{scan_id}", dependencies=[Depends(require_api_key)])
 async def delete_scan_history(scan_id: str) -> dict:
     try:
         uuid.UUID(scan_id)
@@ -626,7 +678,7 @@ async def delete_scan_history(scan_id: str) -> dict:
     return {"deleted": True, "id": scan_id}
 
 
-@app.post("/patterns", response_model=CustomPatternResponse, dependencies=[Depends(require_auth)])
+@app.post("/patterns", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
 async def create_custom_pattern(request: CustomPatternRequest) -> CustomPatternResponse:
     try:
         row = await custom_patterns.create_pattern(request.name, request.pattern, request.tier)
@@ -635,13 +687,13 @@ async def create_custom_pattern(request: CustomPatternRequest) -> CustomPatternR
     return CustomPatternResponse(**row)
 
 
-@app.get("/patterns", response_model=CustomPatternListResponse, dependencies=[Depends(require_auth)])
+@app.get("/patterns", response_model=CustomPatternListResponse, dependencies=[Depends(require_api_key)])
 async def list_custom_patterns() -> CustomPatternListResponse:
     rows = await custom_patterns.list_patterns()
     return CustomPatternListResponse(patterns=[CustomPatternResponse(**row) for row in rows])
 
 
-@app.patch("/patterns/{pattern_id}", response_model=CustomPatternResponse, dependencies=[Depends(require_auth)])
+@app.patch("/patterns/{pattern_id}", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
 async def update_custom_pattern(pattern_id: str, request: CustomPatternUpdateRequest) -> CustomPatternResponse:
     try:
         uuid.UUID(pattern_id)
@@ -663,7 +715,7 @@ async def update_custom_pattern(pattern_id: str, request: CustomPatternUpdateReq
     return CustomPatternResponse(**row)
 
 
-@app.delete("/patterns/{pattern_id}", dependencies=[Depends(require_auth)])
+@app.delete("/patterns/{pattern_id}", dependencies=[Depends(require_api_key)])
 async def delete_custom_pattern(pattern_id: str) -> dict:
     try:
         uuid.UUID(pattern_id)
@@ -676,7 +728,7 @@ async def delete_custom_pattern(pattern_id: str) -> dict:
     return {"deleted": True, "id": pattern_id}
 
 
-@app.post("/schedules", response_model=ScheduleResponse, dependencies=[Depends(require_auth)])
+@app.post("/schedules", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
     if request.scan_type not in ("db", "s3", "s3_prefix"):
         raise HTTPException(
@@ -710,7 +762,7 @@ async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
     return ScheduleResponse(**row)
 
 
-@app.post("/schedules/file", response_model=ScheduleResponse, dependencies=[Depends(require_auth)])
+@app.post("/schedules/file", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def create_file_schedule(
     file: UploadFile = File(...),
     policy: str = Form("default"),
@@ -737,13 +789,13 @@ async def create_file_schedule(
     return ScheduleResponse(**row)
 
 
-@app.get("/schedules", response_model=ScheduleListResponse, dependencies=[Depends(require_auth)])
+@app.get("/schedules", response_model=ScheduleListResponse, dependencies=[Depends(require_api_key)])
 async def list_schedules() -> ScheduleListResponse:
     rows = await schedules.list_schedules()
     return ScheduleListResponse(schedules=[ScheduleResponse(**row) for row in rows])
 
 
-@app.get("/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(require_auth)])
+@app.get("/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def get_schedule(schedule_id: str) -> ScheduleResponse:
     try:
         uuid.UUID(schedule_id)
@@ -755,7 +807,7 @@ async def get_schedule(schedule_id: str) -> ScheduleResponse:
     return ScheduleResponse(**row)
 
 
-@app.patch("/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(require_auth)])
+@app.patch("/schedules/{schedule_id}", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def update_schedule(schedule_id: str, request: ScheduleUpdateRequest) -> ScheduleResponse:
     try:
         uuid.UUID(schedule_id)
@@ -772,7 +824,7 @@ async def update_schedule(schedule_id: str, request: ScheduleUpdateRequest) -> S
     return ScheduleResponse(**row)
 
 
-@app.delete("/schedules/{schedule_id}", dependencies=[Depends(require_auth)])
+@app.delete("/schedules/{schedule_id}", dependencies=[Depends(require_api_key)])
 async def delete_schedule(schedule_id: str) -> dict:
     try:
         uuid.UUID(schedule_id)
@@ -784,72 +836,83 @@ async def delete_schedule(schedule_id: str) -> dict:
     return {"deleted": True, "id": schedule_id}
 
 
-# --- Auth (api/users.py, api/sessions.py) ---
-#
-# These four routes deliberately do NOT all share the same auth treatment:
-# register reuses require_auth itself (bootstrap-or-logged-in falls out of
-# its existing three-way check for free - see api/auth.py), while
-# login/logout/me each have their own inline logic, since a caller hitting
-# any of them is, by definition, not yet (or no longer) authenticated.
-
-
-@app.post("/auth/register", response_model=UserResponse, dependencies=[Depends(require_auth)])
-async def register(request: RegisterRequest) -> UserResponse:
+# Admin-only, like POST /scan - these are new endpoints (not part of the 24
+# still deliberately left on require_api_key from the earlier Keycloak pass),
+# so they go straight to require_role rather than needing a separate
+# migration step. See api/integrations.py and claude_code_user_management_prompt.md.
+@app.post("/integrations", response_model=IntegrationCreatedResponse, dependencies=[Depends(require_role("admin"))])
+async def create_integration(request: IntegrationCreateRequest) -> IntegrationCreatedResponse:
     try:
-        row = await users.create_user(request.email, request.password)
-    except InvalidUser as exc:
+        row = await integrations.create_integration(request.name)
+    except InvalidIntegration as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return UserResponse(**row)
+    return IntegrationCreatedResponse(**row)
 
 
-@app.post("/auth/login", response_model=UserResponse)
-async def login(request: LoginRequest, response: Response) -> UserResponse:
-    user = await users.authenticate_user(request.email, request.password)
-    if user is None:
-        # Deliberately identical for "no such email" and "wrong password" -
-        # see users.authenticate_user's docstring for the timing-safety half
-        # of this same guarantee.
-        raise HTTPException(status_code=401, detail="Invalid email or password")
-
-    session_id = await sessions.create_session(user["id"], request.remember_me)
-    max_age = (
-        sessions.REMEMBER_ME_DAYS * 86400 if request.remember_me else sessions.DEFAULT_SESSION_HOURS * 3600
-    )
-    response.set_cookie(
-        SESSION_COOKIE_NAME,
-        session_id,
-        max_age=max_age,
-        httponly=True,
-        secure=SESSION_COOKIE_SECURE,
-        samesite="lax",
-        path="/",
-    )
-    return UserResponse(**user)
+@app.get("/integrations", response_model=IntegrationListResponse, dependencies=[Depends(require_role("admin"))])
+async def list_integrations() -> IntegrationListResponse:
+    rows = await integrations.list_integrations()
+    return IntegrationListResponse(integrations=[IntegrationResponse(**row) for row in rows])
 
 
-@app.post("/auth/logout")
-async def logout(request: Request, response: Response) -> dict:
-    # No-op (never errors) if the cookie is missing or already invalid - a
-    # logout call should always succeed from the caller's point of view.
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    if session_id:
-        await sessions.delete_session(session_id)
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
-    return {"logged_out": True}
+@app.delete("/integrations/{integration_id}", dependencies=[Depends(require_role("admin"))])
+async def revoke_integration(integration_id: str) -> dict:
+    try:
+        uuid.UUID(integration_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid integration id: {integration_id!r}")
+    revoked = await integrations.revoke_integration(integration_id)
+    if not revoked:
+        raise HTTPException(status_code=404, detail=f"No active integration found with id {integration_id!r}")
+    return {"revoked": True, "id": integration_id}
 
 
-@app.get("/auth/me", response_model=MeResponse)
-async def me(request: Request, key: Optional[str] = Security(api_key_header)) -> MeResponse:
-    session_id = request.cookies.get(SESSION_COOKIE_NAME)
-    if session_id:
-        user = await sessions.get_user_for_session(session_id)
-        if user is not None:
-            return MeResponse(email=user["email"], auth_method="session")
+# Writes are admin-only (authoring what "restricted" means for the whole
+# deployment is an admin-level decision, same as integrations above); GET is
+# on require_api_key like GET /patterns - a scan-time policy dropdown needs
+# to list custom policies for any caller, not just admins.
+@app.post("/policies", response_model=CustomPolicyResponse, dependencies=[Depends(require_role("admin"))])
+async def create_custom_policy(request: CustomPolicyCreateRequest) -> CustomPolicyResponse:
+    try:
+        row = await custom_policies.create_policy(request.name, request.tiers)
+    except InvalidCustomPolicy as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return CustomPolicyResponse(**row)
 
-    if api_key_valid(key):
-        return MeResponse(email=None, auth_method="api_key")
 
-    if not await sessions.any_user_exists():
-        return MeResponse(email=None, auth_method="open")
+@app.get("/policies", response_model=CustomPolicyListResponse, dependencies=[Depends(require_api_key)])
+async def list_custom_policies() -> CustomPolicyListResponse:
+    rows = await custom_policies.list_policies()
+    return CustomPolicyListResponse(policies=[CustomPolicyResponse(**row) for row in rows])
 
-    raise HTTPException(status_code=401, detail="Not authenticated")
+
+@app.get("/policies/detector-types", response_model=DetectorTypesResponse, dependencies=[Depends(require_api_key)])
+async def list_detector_types() -> DetectorTypesResponse:
+    return DetectorTypesResponse(detector_types=custom_policies.known_detector_types())
+
+
+@app.patch("/policies/{policy_id}", response_model=CustomPolicyResponse, dependencies=[Depends(require_role("admin"))])
+async def update_custom_policy(policy_id: str, request: CustomPolicyUpdateRequest) -> CustomPolicyResponse:
+    try:
+        uuid.UUID(policy_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid policy id: {policy_id!r}")
+    try:
+        row = await custom_policies.update_policy(policy_id, name=request.name, tiers=request.tiers)
+    except InvalidCustomPolicy as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"No custom policy found with id {policy_id!r}")
+    return CustomPolicyResponse(**row)
+
+
+@app.delete("/policies/{policy_id}", dependencies=[Depends(require_role("admin"))])
+async def delete_custom_policy(policy_id: str) -> dict:
+    try:
+        uuid.UUID(policy_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid policy id: {policy_id!r}")
+    deleted = await custom_policies.delete_policy(policy_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"No custom policy found with id {policy_id!r}")
+    return {"deleted": True, "id": policy_id}

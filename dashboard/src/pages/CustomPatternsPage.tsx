@@ -276,7 +276,7 @@ export default function CustomPatternsPage() {
         setPatterns(rows)
         setListError(null)
       })
-      .catch((err) => setListError(err instanceof ApiError ? err.message : 'Could not load custom patterns.'))
+      .catch((err) => setListError(err instanceof ApiError ? err.message : 'Could not load the custom classifier.'))
   }
 
   useEffect(refresh, [])
@@ -303,7 +303,7 @@ export default function CustomPatternsPage() {
   return (
     <div className="flex flex-col gap-6">
       <div>
-        <h1 className="text-xl font-bold text-[var(--ink)]">Custom patterns</h1>
+        <h1 className="text-xl font-bold text-[var(--ink)]">Custom Classifier</h1>
         <p className="mt-1 max-w-2xl text-sm text-[var(--ink-muted)]">
           Add a regex pattern for data specific to your organization — an employee ID format, an internal
           account number, anything the built-in detectors don't cover. Every enabled pattern here is
@@ -323,7 +323,7 @@ export default function CustomPatternsPage() {
 
       {patterns !== null && patterns.length === 0 && (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface)] px-6 py-10 text-center">
-          <p className="text-sm font-medium text-[var(--ink)]">No custom patterns yet</p>
+          <p className="text-sm font-medium text-[var(--ink)]">No custom classifier rules yet</p>
           <p className="max-w-xs text-xs text-[var(--ink-faint)]">
             Add one above to start detecting data specific to your organization.
           </p>

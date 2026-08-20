@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Link, NavLink, useNavigate } from 'react-router'
-import { getApiKey, logout, setApiKey } from '../api'
-import type { AuthMethod } from '../types'
+import { Link, NavLink } from 'react-router'
+import { getApiKey, setApiKey } from '../api'
+import { initKeycloak, keycloak } from '../keycloak'
 import ArgusLogo from './ArgusLogo'
 import ThemeToggle from './ThemeToggle'
 import StatusBadge from './StatusBadge'
@@ -13,27 +13,33 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/scans', label: 'History' },
   { to: '/reports', label: 'Reports' },
   { to: '/schedules', label: 'Scheduled scans' },
-  { to: '/patterns', label: 'Custom patterns' },
+  { to: '/patterns', label: 'Custom Classifier' },
 ]
 
-export default function Sidebar({ authMethod, email }: { authMethod: AuthMethod; email: string | null }) {
+export default function Sidebar({
+  authenticated,
+  email,
+  isAdmin,
+}: {
+  authenticated: boolean
+  email: string | null
+  isAdmin: boolean
+}) {
   const [apiKey, setApiKeyState] = useState(() => getApiKey())
-  const navigate = useNavigate()
-  const [loggingOut, setLoggingOut] = useState(false)
 
   function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
     setApiKeyState(e.target.value)
     setApiKey(e.target.value)
   }
 
-  async function handleLogout() {
-    setLoggingOut(true)
-    try {
-      await logout()
-    } finally {
-      navigate('/login')
-    }
-  }
+  // Admin-only per the Argus/Viewer role matrix - not fetched here, just
+  // hidden when the signed-in user's token doesn't carry the admin role
+  // (see keycloak.ts's hasRole). The API enforces this independently
+  // (require_role("admin") on every /integrations endpoint), so this is
+  // convenience, not the actual security boundary.
+  const items = isAdmin
+    ? [...NAV_ITEMS, { to: '/integrations', label: 'Integrations' }, { to: '/policies', label: 'Custom Policy' }]
+    : NAV_ITEMS
 
   return (
     <aside className="flex w-60 shrink-0 flex-col gap-6 border-r border-[var(--border)] bg-[var(--surface)] px-4 py-5">
@@ -46,7 +52,7 @@ export default function Sidebar({ authMethod, email }: { authMethod: AuthMethod;
       </div>
 
       <nav className="flex flex-col gap-0.5">
-        {NAV_ITEMS.map((item) => (
+        {items.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
@@ -75,21 +81,30 @@ export default function Sidebar({ authMethod, email }: { authMethod: AuthMethod;
       <div className="mt-auto flex flex-col gap-3">
         <StatusBadge />
 
-        {authMethod === 'session' && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] p-3">
-            <span className="min-w-0 truncate text-xs text-[var(--ink-muted)]" title={email ?? undefined}>
-              {email}
-            </span>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] p-3">
+          {authenticated ? (
+            <>
+              <span className="min-w-0 truncate text-xs text-[var(--ink-muted)]" title={email ?? undefined}>
+                {email}
+              </span>
+              <button
+                type="button"
+                onClick={() => initKeycloak().then(() => keycloak.logout({ redirectUri: window.location.origin }))}
+                className="shrink-0 text-xs font-medium text-[var(--accent-ink)] hover:underline"
+              >
+                Log out
+              </button>
+            </>
+          ) : (
             <button
               type="button"
-              onClick={handleLogout}
-              disabled={loggingOut}
-              className="shrink-0 text-xs font-medium text-[var(--accent-ink)] hover:underline disabled:opacity-50"
+              onClick={() => initKeycloak().then(() => keycloak.login())}
+              className="w-full text-xs font-medium text-[var(--accent-ink)] hover:underline"
             >
-              {loggingOut ? 'Signing out…' : 'Log out'}
+              Sign in with Keycloak
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] p-3">
           <label htmlFor="api-key" className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
