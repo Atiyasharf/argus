@@ -13,6 +13,7 @@ import SchedulesPage from './pages/SchedulesPage'
 import IntegrationsPage from './pages/IntegrationsPage'
 import CustomPoliciesPage from './pages/CustomPoliciesPage'
 import LoginRedirectPage from './pages/LoginRedirectPage'
+import { useIdleLogout } from './hooks/useIdleLogout'
 
 // The dashboard itself now requires a signed-in Keycloak session to be
 // visible at all - a deliberate change from this project's earlier
@@ -44,6 +45,8 @@ function AppLayout() {
       cancelled = true
     }
   }, [])
+
+  useIdleLogout(auth.status === 'authenticated')
 
   if (auth.status === 'checking') return null // brief in-flight check-sso - avoid flashing the dashboard before we know
   if (auth.status === 'unauthenticated') return <Navigate to="/login" replace />
