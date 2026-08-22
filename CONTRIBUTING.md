@@ -1,6 +1,6 @@
 # Contributing to Argus
 
-Thank you for considering a contribution to Argus. This project is maintained by Atiya Sharf and released under the Apache License 2.0.
+Thank you for considering a contribution to Argus. This project is maintained by [company name] and released under the Apache License 2.0.
 
 ## Before You Start
 
