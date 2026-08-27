@@ -223,3 +223,25 @@ def test_inconsistent_row_lengths_do_not_synthesize():
     text = "Header1\tHeader2\tHeader3\nonly\ttwo"
     matches = detect_all(text)
     assert matches == []
+
+
+def test_dob_survives_alongside_name_address_combo_on_the_same_row():
+    # Real reported bug: NAME_ADDRESS_COMBO's synthesized match deliberately
+    # spans from "Name:" through the paired "Address:" value *inclusive of
+    # everything between* (see identity_combo.py's module comment) - on a row
+    # that also has a DOB column, that span then fully *contains* DOB's own
+    # synthesized match at equal (High) confidence, which the old
+    # containment-suppression logic treated as "already explained by the
+    # bigger match" and silently dropped DOB entirely, even though the two
+    # detectors report genuinely different information about the same
+    # record, not a competing interpretation of the same literal text.
+    text = _tab_table(
+        "Full Name\tMobile\tCNIC\tDate of Birth\tAddress",
+        "Test User 1\t0300-1234567\t30001-1000001-2\t1971-02-02\tHouse 1, Islamabad",
+    )
+    matches = detect_all(text)
+    detectors = {m.detector for m in matches}
+    assert "NAME_ADDRESS_COMBO" in detectors
+    assert "DOB" in detectors
+    dob_matches = [m for m in matches if m.detector == "DOB"]
+    assert dob_matches[0].text == "1971-02-02"

@@ -130,13 +130,22 @@ SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset({".txt", ".csv", ".xlsx", ".doc
 
 
 def _extract_xlsx_text(filename: str, content: bytes) -> str:
-    """Every cell's value, across every sheet, space-joined per row and
-    newline-joined per row - matches how .csv is already treated (the raw
-    bytes decoded as one flat text blob, not parsed into structured
-    row/column data the way engine/connectors/db.py's scan_table is).
-    Keeping file scans at this fidelity level, consistent across every
-    supported file type, means extract_text's `str` contract - and every
-    caller of it in api/main.py and api/tasks.py - needs no changes.
+    """Every cell's value, across every sheet, tab-joined per row and
+    newline-joined per row.
+
+    Tab rather than space: engine/detectors/__init__.py's
+    _synthesize_column_labeled_rows re-synthesizes "Header: value" pairs for
+    label-anchored detectors (DOB, NAME_ADDRESS_COMBO, MRN, ...) whenever a
+    sheet's header row and every data row split into the same number of cells
+    on a tab or comma - a space-joined row can't be split back into cells at
+    all (values routinely contain spaces themselves, e.g. "Ahmad Ali"), so
+    that synthesis silently never fired for any .xlsx upload: DOB/Address/MRN
+    were only ever found on real (unsynthesized) text where the label already
+    happened to sit right next to its value, which a spreadsheet's row/column
+    layout essentially never does. Real reported case: a "DOB"/"Address"
+    column present in the file, zero DOB/NAME_ADDRESS_COMBO matches produced.
+    Tab is never a legitimate character inside a cell's own value, so this
+    doesn't lose any real content the space-joined form had.
 
     data_only=True reads each cell's last-computed value rather than its
     formula source - a formula string like "=A1&A2" is never itself
@@ -155,7 +164,7 @@ def _extract_xlsx_text(filename: str, content: bytes) -> str:
             for row in sheet.iter_rows(values_only=True):
                 cells = [str(value) for value in row if value is not None]
                 if cells:
-                    lines.append(" ".join(cells))
+                    lines.append("\t".join(cells))
         return "\n".join(lines)
     finally:
         workbook.close()

@@ -134,6 +134,39 @@ def test_xlsx_extension_is_advertised_in_unsupported_error():
         file_connector.extract_text("report.doc", b"legacy word doc bytes")
 
 
+def test_xlsx_rows_are_tab_joined_not_space_joined():
+    # Real reported bug: a space-joined row can't be split back into cells at
+    # all (values routinely contain spaces themselves, e.g. "Ahmad Ali"), so
+    # engine/detectors/__init__.py's column-header synthesis - which needs a
+    # tab or comma delimiter - silently never fired for any .xlsx upload.
+    content = _build_xlsx({"Sheet1": [["Full Name", "CNIC"], ["Ahmad Ali", "42101-1234567-1"]]})
+    text = file_connector.extract_text("customers.xlsx", content)
+    assert "Full Name\tCNIC" in text
+    assert "Ahmad Ali\t42101-1234567-1" in text
+
+
+def test_xlsx_dob_and_address_are_detected_via_column_headers():
+    # End-to-end: a DOB/Address column, positioned far from its own header in
+    # the flattened text the way a real spreadsheet always is, must still be
+    # found - this was the exact shape of data a user reported as silently
+    # producing zero DOB/NAME_ADDRESS_COMBO matches.
+    content = _build_xlsx(
+        {
+            "Sheet1": [
+                ["Full Name", "Mobile", "CNIC", "Date of Birth", "Address"],
+                ["Ahmad Ali", "0300-1234567", "42101-1234567-1", "1990-05-15", "House 1, Lahore"],
+            ]
+        }
+    )
+    text = file_connector.extract_text("customers.xlsx", content)
+    matches = detect_all(text)
+    detectors = {m.detector for m in matches}
+    assert "DOB" in detectors
+    assert "NAME_ADDRESS_COMBO" in detectors
+    assert "CNIC" in detectors
+    assert "MOBILE_PK" in detectors
+
+
 # ---------------------------------------------------------------- .docx
 
 

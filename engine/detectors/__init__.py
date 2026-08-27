@@ -157,6 +157,11 @@ def detect_all(text: str, custom_patterns: Optional[List["custom.CustomPatternDe
     if custom_patterns:
         matches.extend(custom.detect_custom(text, custom_patterns))
 
+    # Containment-suppression runs on the real-text pass ONLY, before any
+    # synthesized matches exist - see below for why synthesized matches must
+    # never suppress each other via this same logic.
+    kept = [m for m in matches if not _is_outclassed(m, matches)]
+
     synthesized = _synthesize_column_labeled_rows(text)
     if synthesized is not None:
         # Offset past the real text's own length so these synthetic matches
@@ -175,10 +180,23 @@ def detect_all(text: str, custom_patterns: Optional[List["custom.CustomPatternDe
         for module in _LABEL_ANCHORED_MODULES:
             synthesized_matches.extend(module.detect(synthesized))
         synthesized_matches.extend(mentions.detect_special_category_labels(synthesized))
+        # Appended straight to `kept` with NO containment-suppression pass
+        # among themselves - real reported bug: NAME_ADDRESS_COMBO's span is
+        # deliberately record-wide by design (it spans from "Name:" through
+        # the paired "Address:" value *inclusive of everything between*, see
+        # identity_combo.py's module comment), so on a synthesized row that
+        # also has a DOB/MRN/PASSWORD/BIOMETRIC_DATA field, its span
+        # necessarily *contains* every other field's synthesized match at
+        # equal-or-lower confidence, which _is_outclassed would then treat as
+        # "already explained by the bigger match" and silently drop - even
+        # though NAME_ADDRESS_COMBO and DOB are reporting two genuinely
+        # different pieces of information about the same record, not two
+        # competing interpretations of the same literal text (unlike, say,
+        # CNIC's tail digits also matching NTN's pattern on the real-text
+        # pass, which _is_outclassed above is correctly still applied to).
         for m in synthesized_matches:
             if (m.detector, m.text) in already_found:
                 continue
-            matches.append(_shift(m, offset))
+            kept.append(_shift(m, offset))
 
-    kept = [m for m in matches if not _is_outclassed(m, matches)]
     return sorted(kept, key=lambda m: m.start)
