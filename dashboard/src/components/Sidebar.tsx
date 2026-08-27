@@ -12,8 +12,9 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/reports', label: 'Reports' },
   { to: '/schedules', label: 'Scheduled scans' },
   { to: '/patterns', label: 'Custom Classifier' },
-  { to: '/settings', label: 'Settings' },
 ]
+
+const SETTINGS_ITEM: { to: string; label: string; end?: boolean } = { to: '/settings', label: 'Settings' }
 
 export default function Sidebar({
   authenticated,
@@ -30,8 +31,13 @@ export default function Sidebar({
   // (require_role("admin") on every /integrations endpoint), so this is
   // convenience, not the actual security boundary.
   const items = isAdmin
-    ? [...NAV_ITEMS, { to: '/integrations', label: 'Integrations' }, { to: '/policies', label: 'Custom Policy' }]
-    : NAV_ITEMS
+    ? [
+        ...NAV_ITEMS,
+        { to: '/integrations', label: 'Integrations' },
+        { to: '/policies', label: 'Custom Policy' },
+        SETTINGS_ITEM,
+      ]
+    : [...NAV_ITEMS, SETTINGS_ITEM]
 
   return (
     <aside className="flex w-60 shrink-0 flex-col gap-6 border-r border-[var(--border)] bg-[var(--surface)] px-4 py-5">
