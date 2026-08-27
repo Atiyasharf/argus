@@ -347,3 +347,32 @@ export async function downloadBackup(scope: BackupScope): Promise<void> {
   link.click()
   URL.revokeObjectURL(url)
 }
+
+// A real pg_dump (gzip-compressed SQL), not JSON - bypasses request() (which
+// always parses the body as JSON) and reads the response as a Blob instead.
+export async function downloadDatabaseBackup(): Promise<void> {
+  const headers = new Headers()
+  const apiKey = getApiKey()
+  if (apiKey) headers.set('X-API-Key', apiKey)
+  if (keycloak.token) headers.set('Authorization', `Bearer ${keycloak.token}`)
+
+  const response = await fetch(`${BASE}/backup/database`, { headers })
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const body = await response.json()
+      if (typeof body?.detail === 'string') detail = body.detail
+    } catch {
+      // response wasn't JSON - fall back to the status line above
+    }
+    throw new ApiError(detail)
+  }
+
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `argus-db-backup-${new Date().toISOString().slice(0, 10)}.sql.gz`
+  link.click()
+  URL.revokeObjectURL(url)
+}
