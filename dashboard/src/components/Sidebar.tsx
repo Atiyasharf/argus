@@ -1,6 +1,4 @@
-import { useState } from 'react'
 import { Link, NavLink } from 'react-router'
-import { getApiKey, setApiKey } from '../api'
 import { initKeycloak, keycloak } from '../keycloak'
 import ArgusLogo from './ArgusLogo'
 import ThemeToggle from './ThemeToggle'
@@ -14,6 +12,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/reports', label: 'Reports' },
   { to: '/schedules', label: 'Scheduled scans' },
   { to: '/patterns', label: 'Custom Classifier' },
+  { to: '/settings', label: 'Settings' },
 ]
 
 export default function Sidebar({
@@ -25,13 +24,6 @@ export default function Sidebar({
   email: string | null
   isAdmin: boolean
 }) {
-  const [apiKey, setApiKeyState] = useState(() => getApiKey())
-
-  function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
-    setApiKeyState(e.target.value)
-    setApiKey(e.target.value)
-  }
-
   // Admin-only per the Argus/Viewer role matrix - not fetched here, just
   // hidden when the signed-in user's token doesn't carry the admin role
   // (see keycloak.ts's hasRole). The API enforces this independently
@@ -104,21 +96,6 @@ export default function Sidebar({
               Sign in with Keycloak
             </button>
           )}
-        </div>
-
-        <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] p-3">
-          <label htmlFor="api-key" className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
-            API key
-          </label>
-          <input
-            id="api-key"
-            type="password"
-            value={apiKey}
-            onChange={handleApiKeyChange}
-            autoComplete="off"
-            placeholder="only if the server requires one"
-            className="w-full rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 text-xs text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-          />
         </div>
       </div>
     </aside>

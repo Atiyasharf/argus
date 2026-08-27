@@ -12,6 +12,7 @@ import ReportsPage from './pages/ReportsPage'
 import SchedulesPage from './pages/SchedulesPage'
 import IntegrationsPage from './pages/IntegrationsPage'
 import CustomPoliciesPage from './pages/CustomPoliciesPage'
+import SettingsPage from './pages/SettingsPage'
 import LoginRedirectPage from './pages/LoginRedirectPage'
 import { useIdleLogout } from './hooks/useIdleLogout'
 
@@ -22,6 +23,11 @@ import { useIdleLogout } from './hooks/useIdleLogout'
 // exists so an already-signed-in visitor doesn't get bounced to /login for
 // the brief moment check-sso is still resolving.
 type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated'
+
+// Passed down to routed pages (e.g. SettingsPage) via <Outlet context>,
+// since Sidebar gets these as direct props but nested routes can't reach
+// AppLayout's props any other way.
+export type AuthContext = { email: string | null; isAdmin: boolean }
 
 function AppLayout() {
   const [auth, setAuth] = useState<{ status: AuthStatus; email: string | null; isAdmin: boolean }>({
@@ -56,7 +62,7 @@ function AppLayout() {
       <Sidebar authenticated email={auth.email} isAdmin={auth.isAdmin} />
       <main className="min-w-0 flex-1 px-8 py-8">
         <div className="mx-auto max-w-6xl">
-          <Outlet />
+          <Outlet context={{ email: auth.email, isAdmin: auth.isAdmin } satisfies AuthContext} />
         </div>
       </main>
     </div>
@@ -77,6 +83,7 @@ export default function App() {
         <Route path="/schedules" element={<SchedulesPage />} />
         <Route path="/integrations" element={<IntegrationsPage />} />
         <Route path="/policies" element={<CustomPoliciesPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
       </Route>
       {/* Outside AppLayout - no Sidebar/shell needed for a page whose only
           job is to immediately redirect to Keycloak's own hosted login form. */}
