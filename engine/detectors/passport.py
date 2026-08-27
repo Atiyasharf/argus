@@ -14,7 +14,15 @@ NAME = "PASSPORT"
 # number in prose.
 PATTERN = re.compile(r"\bPA\d{7}\b", re.IGNORECASE)
 
-CONTEXT_KEYWORDS = ["passport", "travel document", "mrz", "پاسپورٹ"]
+CONTEXT_KEYWORDS = [
+    "passport",
+    "travel document",
+    "mrz",
+    "پاسپورٹ",
+    # Urdu-script and Roman Urdu for "travel document".
+    "سفری دستاویز",
+    "safri dastavez",
+]
 
 
 def _structurally_plausible(digits: str) -> bool:

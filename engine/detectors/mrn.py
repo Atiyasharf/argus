@@ -12,7 +12,9 @@ NAME = "MRN"
 # right next to the value - a bare number alone is never enough signal.
 _LABEL = (
     r"(?:MRN|MR\s*#|MR\s*No\.?|Medical\s+Record\s+(?:Number|No\.?)|"
-    r"Patient\s+(?:ID|Number|No\.?))"
+    r"Patient\s+(?:ID|Number|No\.?)|"
+    # Urdu-script and Roman Urdu for "medical record number" / "patient number".
+    r"میڈیکل\s+ریکارڈ\s+نمبر|مریض\s+نمبر|Mareez\s+(?:Number|No\.?|ID))"
 )
 PATTERN = re.compile(rf"\b{_LABEL}\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9\-]{{2,14}})\b", re.IGNORECASE)
 
@@ -27,6 +29,14 @@ CONTEXT_KEYWORDS = [
     "ward",
     "diagnosis",
     "clinic",
+    # Urdu-script and Roman Urdu equivalents.
+    "مریض",
+    "ہسپتال",
+    "داخلہ",
+    "تشخیص",
+    "mareez",
+    "dakhla",
+    "tashkhees",
 ]
 
 

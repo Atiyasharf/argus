@@ -15,6 +15,10 @@ CONTEXT_KEYWORDS = [
     "national identity",
     "شناختی کارڈ",
     "قومی شناختی",
+    # Roman Urdu transliterations of the two Urdu-script phrases above -
+    # common in typed prose from Urdu speakers using a Latin keyboard.
+    "shanakhti card",
+    "qaumi shanakhti",
 ]
 
 

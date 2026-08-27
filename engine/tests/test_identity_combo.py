@@ -82,3 +82,25 @@ def test_double_space_separated_value_is_not_truncated():
     matches = identity_combo.detect(text)
     assert len(matches) == 1
     assert matches[0].text.endswith("Islamabad")
+
+
+def test_urdu_script_name_and_address_labels():
+    text = "نام: احمد علی\nپتہ: گھر نمبر 1، لاہور"
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_name_and_address_labels():
+    text = "Naam: Ahmad Ali\nPata: Ghar number 1, Lahore"
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_urdu_combined_label_matches_directly():
+    text = "نام اور پتہ: احمد علی، گھر نمبر 1، لاہور"
+    matches = identity_combo.detect(text)
+    assert len(matches) == 1
+    assert matches[0].metadata["kind"] == "combined_label"
+    assert matches[0].confidence == Confidence.HIGH

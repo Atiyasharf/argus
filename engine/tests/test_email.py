@@ -22,3 +22,9 @@ def test_email_with_plus_and_subdomain():
 
 def test_no_match_in_unrelated_text():
     assert email.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_is_high():
+    matches = email.detect("ای میل: ali.raza@example.pk پر رابطہ کریں۔")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

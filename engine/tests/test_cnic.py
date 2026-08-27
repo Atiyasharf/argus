@@ -65,3 +65,17 @@ def test_wrong_length_undashed_run_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert cnic.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_is_high():
+    text = "شناختی کارڈ 42101-1234567-1"
+    matches = cnic.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    text = "Shanakhti card number 42101-1234567-1 hai."
+    matches = cnic.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

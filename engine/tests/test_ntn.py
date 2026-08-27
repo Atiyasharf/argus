@@ -46,3 +46,17 @@ def test_bad_check_digit_no_context_is_low():
 
 def test_no_match_in_unrelated_text():
     assert ntn.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_is_high():
+    text = "قومی ٹیکس نمبر 1234567"
+    matches = ntn.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    text = "Qaumi tax number 1234567 hai."
+    matches = ntn.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

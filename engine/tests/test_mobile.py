@@ -132,3 +132,17 @@ def test_3_4_split_with_international_prefix():
     assert len(matches) == 1
     assert matches[0].text == "+92 300 123 4567"
     assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_urdu_script_context_is_high():
+    text = "رابطہ نمبر 0300-1234567"
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    text = "Rabta number 0300-1234567 hai."
+    matches = mobile.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

@@ -49,3 +49,9 @@ def test_does_not_bridge_across_unrelated_table_columns():
 def test_does_not_bridge_across_cnic_tail_and_ntn():
     text = "30001-1000001-2\t1000001-1"
     assert credit_card.detect(text) == []
+
+
+def test_urdu_script_context_is_high():
+    matches = credit_card.detect("کریڈٹ کارڈ نمبر: 4111 1111 1111 1111 چارج ہوا۔")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

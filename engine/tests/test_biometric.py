@@ -43,3 +43,16 @@ def test_labeled_field_value_not_truncated_before_next_field():
     label_matches = [m for m in matches if m.metadata.get("kind") == "labeled-field"]
     assert any(m.text == "Fictional biometric template" for m in label_matches)
     assert any(m.text == "BIOMETRIC-TEST-0001" for m in label_matches)
+
+
+def test_urdu_script_keyword_with_nadra_context():
+    matches = biometric.detect("نادرا رجسٹریشن کے دوران انگوٹھے کا نشان لیا گیا۔")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_urdu_script_labeled_field_is_high():
+    matches = biometric.detect("بایومیٹرک ڈیٹا: نمونہ ٹیمپلیٹ")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+    assert matches[0].metadata["kind"] == "labeled-field"

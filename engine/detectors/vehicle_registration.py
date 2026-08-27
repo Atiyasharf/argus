@@ -29,6 +29,11 @@ CONTEXT_KEYWORDS = [
     "car no",
     "plate no",
     "vehicle no",
+    # Urdu-script and Roman Urdu for "vehicle" / "number plate" / "registration number".
+    "گاڑی",
+    "نمبر پلیٹ",
+    "رجسٹریشن نمبر",
+    "gari number",
 ]
 
 

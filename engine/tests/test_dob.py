@@ -38,6 +38,11 @@ def test_urdu_label():
     assert len(matches) == 1
 
 
+def test_roman_urdu_label():
+    matches = dob.detect("Tareekh e Paidaish: 15-08-1990")
+    assert len(matches) == 1
+
+
 def test_date_without_label_does_not_match():
     assert dob.detect("Meeting scheduled for 15-08-2025.") == []
 

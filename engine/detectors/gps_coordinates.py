@@ -11,7 +11,18 @@ NAME = "GPS_COORDINATES"
 # format and isn't covered here.
 PATTERN = re.compile(r"\b(-?\d{1,2}\.\d{3,8}),\s*(-?\d{1,3}\.\d{3,8})\b")
 
-CONTEXT_KEYWORDS = ["gps", "coordinates", "location", "lat", "long", "latitude", "longitude"]
+CONTEXT_KEYWORDS = [
+    "gps",
+    "coordinates",
+    "location",
+    "lat",
+    "long",
+    "latitude",
+    "longitude",
+    # Urdu-script and Roman Urdu for "location".
+    "مقام",
+    "muqam",
+]
 
 
 def _valid_pair(lat: float, lon: float) -> bool:

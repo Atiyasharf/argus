@@ -66,4 +66,16 @@ def has_nearby_keyword(text: str, start: int, end: int, keywords: Iterable[str],
 # label, truncating the capture one segment early. Multi-word labels are
 # only trusted after the double-space separator, which - unlike a comma -
 # essentially never occurs naturally inside a value.
-NEXT_LABELED_FIELD_BOUNDARY = r"(?=,\s*[A-Za-z]{2,24}:|\s{2,}[A-Za-z][A-Za-z ]{1,30}:|[\n\r]|$)"
+# `[^\W\d_]` rather than `[A-Za-z]` - "any Unicode letter" (word char minus
+# digit minus underscore), so an Urdu-script next label (e.g. "پتہ:" right
+# after a Urdu "نام:" value) is recognized as a boundary the same way an
+# English one is, without changing behavior for pure-ASCII text: every
+# A-Za-z character is itself a Unicode letter, so this matches a strict
+# superset of what the old class matched. The second alternative's tail needs
+# `(?:[^\W\d_]| )` rather than a single negated class - `[A-Za-z ]` in the
+# original was a *positive* list allowing letters AND spaces (for multi-word
+# labels like "Biometric Test Value"); naively porting that to
+# `[^\W\d_ ]` would instead *exclude* space, the opposite of what's needed.
+NEXT_LABELED_FIELD_BOUNDARY = (
+    r"(?=,\s*[^\W\d_]{2,24}:|\s{2,}[^\W\d_](?:[^\W\d_]| ){1,30}:|[\n\r]|$)"
+)

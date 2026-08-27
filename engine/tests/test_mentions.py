@@ -96,3 +96,42 @@ def test_blank_labeled_value_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert mentions.detect("Nothing sensitive here.") == []
+
+
+# --------------------------------------------------------------- Urdu/Roman Urdu
+
+
+def test_urdu_script_content_category_phrase_matches():
+    matches = mentions.detect("مریض کا ریکارڈ اپڈیٹ کیا گیا۔")
+    detectors = {m.detector for m in matches}
+    assert "PATIENT_RECORD" in detectors
+
+
+def test_roman_urdu_content_category_phrase_matches():
+    matches = mentions.detect("Mareez ka record update kiya gaya.")
+    detectors = {m.detector for m in matches}
+    assert "PATIENT_RECORD" in detectors
+
+
+def test_urdu_script_religion_label_matches():
+    matches = mentions.detect("مذہب: مسلمان")
+    assert len(matches) == 1
+    assert matches[0].detector == "RELIGION"
+
+
+def test_roman_urdu_religion_label_matches():
+    matches = mentions.detect("Mazhab: Musalman")
+    assert len(matches) == 1
+    assert matches[0].detector == "RELIGION"
+
+
+def test_urdu_script_ethnicity_label_matches():
+    matches = mentions.detect("ذات: پنجابی")
+    assert len(matches) == 1
+    assert matches[0].detector == "ETHNICITY"
+
+
+def test_urdu_script_criminal_record_label_matches():
+    matches = mentions.detect("مجرمانہ ریکارڈ: 2019 میں فراڈ کا مجرم۔")
+    assert len(matches) == 1
+    assert matches[0].detector == "CRIMINAL_RECORD"

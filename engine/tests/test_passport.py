@@ -53,3 +53,17 @@ def test_travel_document_keyword_is_high():
 
 def test_no_match_in_unrelated_text():
     assert passport.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_is_high():
+    text = "پاسپورٹ نمبر PA1234567"
+    matches = passport.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    text = "Safri dastavez PA1234567 hai."
+    matches = passport.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

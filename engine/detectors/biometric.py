@@ -31,6 +31,11 @@ _BIOMETRIC_KEYWORDS = [
     "facial verification",
     "iris scan",
     "retina scan",
+    # Urdu-script and Roman Urdu equivalents.
+    "انگوٹھے کا نشان",
+    "بایومیٹرک",
+    "چہرے کی شناخت",
+    "angoothe ka nishan",
 ]
 # Trailing "s?" on each keyword - plain \b...\b would miss the very common
 # plural form ("Fingerprints were captured..."), since there's no word
@@ -52,6 +57,11 @@ _CONTEXT_KEYWORDS = [
     "pta",
     "kyc",
     "mbvs",
+    # Urdu-script and Roman Urdu equivalents.
+    "نادرا",
+    "تصدیق",
+    "رجسٹریشن",
+    "tasdeeq",
 ]
 
 # An explicit field label ("Biometric Data Type: ...") is its own strong
@@ -61,7 +71,8 @@ _CONTEXT_KEYWORDS = [
 # a capture type, ...) looks like, as opposed to prose merely *mentioning*
 # that biometric data exists somewhere.
 _LABEL_PATTERN = re.compile(
-    rf"\bBiometric\s+(?:Data(?:\s+Type)?|Type|Information|Info|Test\s+Value)\s*[:\-]\s*"
+    rf"\b(?:Biometric\s+(?:Data(?:\s+Type)?|Type|Information|Info|Test\s+Value)|"
+    rf"بایومیٹرک\s*(?:ڈیٹا|معلومات)?)\s*[:\-]\s*"
     rf"(\S[^\n\r]{{0,79}}?){NEXT_LABELED_FIELD_BOUNDARY}",
     re.IGNORECASE,
 )

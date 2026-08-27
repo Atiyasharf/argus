@@ -12,7 +12,15 @@ NAME = "DOB"
 # date by shape alone, so - same reasoning as MRN - a date only becomes a
 # match at all when an explicit label sits next to it. A bare date with no
 # label is never enough signal and is not reported.
-_LABEL = r"(?:D\.?O\.?B\.?|Date\s+of\s+Birth|Birth\s*Date|Born(?:\s+on)?|تاریخ\s*پیدائش)"
+_LABEL = (
+    r"(?:D\.?O\.?B\.?|Date\s+of\s+Birth|Birth\s*Date|Born(?:\s+on)?|"
+    # Urdu-script "tareekh e paidaish" (date of birth), plus its Roman Urdu
+    # transliteration - a Latin-script rendering of the same phrase, common in
+    # texted/typed prose since Urdu speakers frequently type Roman rather than
+    # switching to a native keyboard. "e" is an optional connector (تاریخِ vs
+    # تاریخ), matching both with or without the izafat.
+    r"تاریخ\s*پیدائش|Tareekh?\s*e?\s*Paidaish)"
+)
 
 _MONTH_NAMES = (
     r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
