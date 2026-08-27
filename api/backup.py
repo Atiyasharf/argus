@@ -1,7 +1,10 @@
+import asyncio
+import gzip
 from datetime import datetime, timezone
 from typing import Any, Dict
 
 from api import custom_patterns, custom_policies, history, integrations, schedules
+from api.config import DATABASE_URL
 
 # No row-count cap, unlike GET /scans (capped at 200 - see api/main.py) - a
 # backup is explicitly asking for everything, not a paginated view of it.
@@ -49,3 +52,42 @@ async def export_backup(scope: str) -> Dict[str, Any]:
         "scope": scope,
         **data,
     }
+
+
+class DatabaseBackupError(Exception):
+    """Raised when pg_dump can't run or exits non-zero - surfaced to the
+    caller as a clean 500 with the real reason, not a raw stack trace."""
+
+
+async def export_database_dump() -> bytes:
+    """A real `pg_dump` (plain SQL, gzip-compressed), distinct from
+    export_backup's app-level JSON export above - this is a byte-for-byte
+    restorable copy of the whole database (schema + every table, including
+    ones the JSON export deliberately leaves out, like jobs and raw
+    scheduled_scans rows), meant for disaster recovery / migrating to a new
+    host, not for browsing.
+
+    --no-owner/--no-privileges strip this deployment's specific role names
+    (e.g. `argus`) out of the dump, so it restores cleanly into a database
+    owned by a differently-named role on another host, rather than failing
+    on ownership/GRANT statements for a role that doesn't exist there.
+
+    Requires the postgresql-client-16 package in the api image (see
+    deploy/api.Dockerfile) - matching the server's major version, since
+    pg_dump cannot dump from a Postgres server newer than itself.
+    """
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "pg_dump", DATABASE_URL, "--no-owner", "--no-privileges", "--format=plain",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError as exc:
+        raise DatabaseBackupError(
+            "pg_dump is not available in this deployment - rebuild the api image from the latest deploy/api.Dockerfile"
+        ) from exc
+
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        raise DatabaseBackupError(f"pg_dump failed: {stderr.decode(errors='replace').strip()}")
+    return gzip.compress(stdout)

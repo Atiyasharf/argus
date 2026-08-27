@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import { useOutletContext } from 'react-router'
-import { ApiError, downloadBackup, getApiKey, setApiKey, type BackupScope } from '../api'
+import { ApiError, downloadBackup, downloadDatabaseBackup, getApiKey, setApiKey, type BackupScope } from '../api'
 import { getIdleTimeoutMinutes, setIdleTimeoutMinutes, IDLE_TIMEOUT_OPTIONS_MINUTES } from '../hooks/useIdleLogout'
 import { useTheme } from '../hooks/useTheme'
 import type { AuthContext } from '../App'
 
-const BACKUP_OPTIONS: Array<{ scope: BackupScope; label: string; description: string }> = [
-  { scope: 'all', label: 'Full backup', description: 'Scans, custom patterns, custom policies, integrations, and scheduled scans.' },
-  { scope: 'scans', label: 'Scan history', description: 'Every recorded scan (matches metadata only — never matched text).' },
-  { scope: 'policies', label: 'Custom patterns & policies', description: 'Just your custom classifier patterns and custom policy packs.' },
+type BackupKind = BackupScope | 'database'
+
+const BACKUP_OPTIONS: Array<{ kind: BackupKind; label: string; description: string }> = [
+  { kind: 'all', label: 'Full backup', description: 'Scans, custom patterns, custom policies, integrations, and scheduled scans (JSON).' },
+  { kind: 'scans', label: 'Scan history', description: 'Every recorded scan (matches metadata only — never matched text).' },
+  { kind: 'policies', label: 'Custom patterns & policies', description: 'Just your custom classifier patterns and custom policy packs.' },
+  { kind: 'database', label: 'Full database dump', description: 'A restorable pg_dump of the whole database, for disaster recovery or moving hosts.' },
 ]
 
 const cardClass = 'flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm'
@@ -22,7 +25,7 @@ export default function SettingsPage() {
   const [apiKeySaved, setApiKeySaved] = useState(false)
   const [idleMinutes, setIdleMinutesState] = useState(() => getIdleTimeoutMinutes())
   const [theme, setTheme] = useTheme()
-  const [downloading, setDownloading] = useState<BackupScope | null>(null)
+  const [downloading, setDownloading] = useState<BackupKind | null>(null)
   const [backupError, setBackupError] = useState<string | null>(null)
 
   function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -38,11 +41,12 @@ export default function SettingsPage() {
     setIdleTimeoutMinutes(minutes)
   }
 
-  async function handleBackup(scope: BackupScope) {
-    setDownloading(scope)
+  async function handleBackup(kind: BackupKind) {
+    setDownloading(kind)
     setBackupError(null)
     try {
-      await downloadBackup(scope)
+      if (kind === 'database') await downloadDatabaseBackup()
+      else await downloadBackup(kind)
     } catch (err) {
       setBackupError(err instanceof ApiError ? err.message : 'Could not generate the backup.')
     } finally {
@@ -142,9 +146,9 @@ export default function SettingsPage() {
             restoring a schedule or integration from a backup still needs those re-entered by hand.
           </p>
           <div className="flex flex-col gap-2">
-            {BACKUP_OPTIONS.map(({ scope, label, description }) => (
+            {BACKUP_OPTIONS.map(({ kind, label, description }) => (
               <div
-                key={scope}
+                key={kind}
                 className="flex items-center justify-between gap-4 rounded-lg border border-[var(--border)] px-3 py-2.5"
               >
                 <div>
@@ -153,11 +157,11 @@ export default function SettingsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleBackup(scope)}
+                  onClick={() => handleBackup(kind)}
                   disabled={downloading !== null}
                   className="shrink-0 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-sunken)] disabled:opacity-50"
                 >
-                  {downloading === scope ? 'Preparing…' : 'Download'}
+                  {downloading === kind ? 'Preparing…' : 'Download'}
                 </button>
               </div>
             ))}

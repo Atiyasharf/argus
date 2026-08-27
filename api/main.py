@@ -969,3 +969,21 @@ async def download_backup(scope: str = "all") -> Response:
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# Separate from GET /backup above - a real pg_dump is a fundamentally
+# different artifact (gzip-compressed SQL, not JSON) meant for disaster
+# recovery/migration, not browsing, so it gets its own endpoint rather than
+# a fourth `scope` value on the JSON one.
+@app.get("/backup/database", dependencies=[Depends(require_role("admin"))])
+async def download_database_backup() -> Response:
+    try:
+        dump = await backup.export_database_dump()
+    except backup.DatabaseBackupError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    filename = f"argus-db-backup-{datetime.now(timezone.utc).date().isoformat()}.sql.gz"
+    return Response(
+        content=dump,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
