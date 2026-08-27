@@ -1,14 +1,16 @@
 import base64
+import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import asyncpg
 from celery.result import AsyncResult
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from api import custom_patterns, custom_policies, history, integrations, jobs, schedules
+from api import backup, custom_patterns, custom_policies, history, integrations, jobs, schedules
 from api.auth import require_api_key, require_role
 from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
 from api.custom_patterns import InvalidCustomPattern
@@ -948,3 +950,22 @@ async def delete_custom_policy(policy_id: str) -> dict:
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No custom policy found with id {policy_id!r}")
     return {"deleted": True, "id": policy_id}
+
+
+# Admin-only, like /integrations and writes to /policies - a backup contains
+# every scan ever recorded plus every custom pattern/policy a Viewer might
+# not be trusted to bulk-export. Returned as a raw Response (not a
+# response_model) since the payload shape genuinely varies by `scope`; the
+# dashboard triggers a browser download from this rather than displaying it.
+@app.get("/backup", dependencies=[Depends(require_role("admin"))])
+async def download_backup(scope: str = "all") -> Response:
+    try:
+        payload = await backup.export_backup(scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    filename = f"argus-backup-{scope}-{datetime.now(timezone.utc).date().isoformat()}.json"
+    return Response(
+        content=json.dumps(payload, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

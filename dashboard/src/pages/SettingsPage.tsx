@@ -1,9 +1,15 @@
 import { useState } from 'react'
 import { useOutletContext } from 'react-router'
-import { getApiKey, setApiKey } from '../api'
+import { ApiError, downloadBackup, getApiKey, setApiKey, type BackupScope } from '../api'
 import { getIdleTimeoutMinutes, setIdleTimeoutMinutes, IDLE_TIMEOUT_OPTIONS_MINUTES } from '../hooks/useIdleLogout'
 import { useTheme } from '../hooks/useTheme'
 import type { AuthContext } from '../App'
+
+const BACKUP_OPTIONS: Array<{ scope: BackupScope; label: string; description: string }> = [
+  { scope: 'all', label: 'Full backup', description: 'Scans, custom patterns, custom policies, integrations, and scheduled scans.' },
+  { scope: 'scans', label: 'Scan history', description: 'Every recorded scan (matches metadata only — never matched text).' },
+  { scope: 'policies', label: 'Custom patterns & policies', description: 'Just your custom classifier patterns and custom policy packs.' },
+]
 
 const cardClass = 'flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm'
 const labelClass = 'text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase'
@@ -16,6 +22,8 @@ export default function SettingsPage() {
   const [apiKeySaved, setApiKeySaved] = useState(false)
   const [idleMinutes, setIdleMinutesState] = useState(() => getIdleTimeoutMinutes())
   const [theme, setTheme] = useTheme()
+  const [downloading, setDownloading] = useState<BackupScope | null>(null)
+  const [backupError, setBackupError] = useState<string | null>(null)
 
   function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
     setApiKeyState(e.target.value)
@@ -28,6 +36,18 @@ export default function SettingsPage() {
     const minutes = Number(e.target.value)
     setIdleMinutesState(minutes)
     setIdleTimeoutMinutes(minutes)
+  }
+
+  async function handleBackup(scope: BackupScope) {
+    setDownloading(scope)
+    setBackupError(null)
+    try {
+      await downloadBackup(scope)
+    } catch (err) {
+      setBackupError(err instanceof ApiError ? err.message : 'Could not generate the backup.')
+    } finally {
+      setDownloading(null)
+    }
   }
 
   return (
@@ -113,6 +133,38 @@ export default function SettingsPage() {
           ))}
         </div>
       </div>
+
+      {isAdmin && (
+        <div className={cardClass}>
+          <span className={labelClass}>Backup</span>
+          <p className="text-xs text-[var(--ink-faint)]">
+            Download a JSON snapshot to keep offline. Secrets (API keys, DB credentials) are never included —
+            restoring a schedule or integration from a backup still needs those re-entered by hand.
+          </p>
+          <div className="flex flex-col gap-2">
+            {BACKUP_OPTIONS.map(({ scope, label, description }) => (
+              <div
+                key={scope}
+                className="flex items-center justify-between gap-4 rounded-lg border border-[var(--border)] px-3 py-2.5"
+              >
+                <div>
+                  <p className="text-sm font-medium text-[var(--ink)]">{label}</p>
+                  <p className="mt-0.5 text-xs text-[var(--ink-faint)]">{description}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleBackup(scope)}
+                  disabled={downloading !== null}
+                  className="shrink-0 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-sunken)] disabled:opacity-50"
+                >
+                  {downloading === scope ? 'Preparing…' : 'Download'}
+                </button>
+              </div>
+            ))}
+          </div>
+          {backupError && <p className="text-xs text-[var(--tier-restricted)]">{backupError}</p>}
+        </div>
+      )}
     </div>
   )
 }

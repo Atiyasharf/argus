@@ -327,3 +327,23 @@ export function deletePolicy(id: string): Promise<{ deleted: boolean; id: string
 export function getDetectorTypes(): Promise<string[]> {
   return request<{ detector_types: string[] }>('/policies/detector-types').then((body) => body.detector_types)
 }
+
+export type BackupScope = 'all' | 'scans' | 'policies'
+
+// Triggers a browser download rather than returning the JSON to the caller -
+// request() already parses+returns response bodies, but a backup's only use
+// is being saved to disk, and reusing request() would need callers to
+// separately turn the result back into a Blob and an <a download> click
+// anyway. Filename mirrors what the server would set via Content-Disposition
+// (not read back here - fetch requires a CORS-exposed header for that, not
+// worth adding for a same-origin download).
+export async function downloadBackup(scope: BackupScope): Promise<void> {
+  const data = await request<Record<string, unknown>>(`/backup?scope=${scope}`)
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `argus-backup-${scope}-${new Date().toISOString().slice(0, 10)}.json`
+  link.click()
+  URL.revokeObjectURL(url)
+}
