@@ -62,3 +62,17 @@ def test_space_grouped_format_without_context_is_medium():
     matches = iban_pk.detect(text)
     assert len(matches) == 1
     assert matches[0].confidence == Confidence.MEDIUM
+
+
+def test_urdu_script_context_is_high():
+    text = f"اکاؤنٹ نمبر {VALID_IBAN}"
+    matches = iban_pk.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    text = f"Bank khata {VALID_IBAN} hai."
+    matches = iban_pk.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

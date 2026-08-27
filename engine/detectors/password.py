@@ -8,7 +8,11 @@ NAME = "PASSWORD"
 # Like MRN, a password has no independent format to validate - it's just
 # "whatever string sits after a password-like label." Matching therefore
 # requires the label; a bare string alone is never enough signal.
-_LABEL = r"(?:Password|Pwd|Passwd|Pass(?:code)?|PIN)"
+#
+# پاس ورڈ is Urdu script for the same loanword ("password") - common on
+# Pakistani banking/telecom forms; رمز (romz) is the older, more classical
+# Urdu word for "code/cipher", still seen on some official Urdu-language forms.
+_LABEL = r"(?:Password|Pwd|Passwd|Pass(?:code)?|PIN|پاس\s*ورڈ|رمز)"
 PATTERN = re.compile(rf"\b{_LABEL}\s*[:=]\s*(\S{{3,64}})", re.IGNORECASE)
 
 _PLACEHOLDER_VALUES = {"n/a", "na", "none", "todo", "xxxx", "xxxxxxxx", "********", "changeme", "unknown"}

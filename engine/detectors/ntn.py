@@ -14,7 +14,16 @@ NAME = "NTN"
 # undetected or under-classified as a result.
 PATTERN = re.compile(r"\b\d{7}(-\d)?\b")
 
-CONTEXT_KEYWORDS = ["ntn", "fbr", "national tax number", "tax registration"]
+CONTEXT_KEYWORDS = [
+    "ntn",
+    "fbr",
+    "national tax number",
+    "tax registration",
+    # Urdu-script and Roman Urdu for "national tax number" / "tax registration".
+    "قومی ٹیکس نمبر",
+    "ٹیکس رجسٹریشن",
+    "qaumi tax number",
+]
 
 # FBR does not publish an official NTN check-digit algorithm, so this is a
 # heuristic weighted mod-10 scheme used only to distinguish "looks deliberate"

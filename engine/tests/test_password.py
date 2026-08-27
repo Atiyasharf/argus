@@ -32,3 +32,10 @@ def test_no_label_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert password.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_label():
+    matches = password.detect("پاس ورڈ: Summer2024!")
+    assert len(matches) == 1
+    assert matches[0].text == "Summer2024!"
+    assert matches[0].confidence == Confidence.MEDIUM

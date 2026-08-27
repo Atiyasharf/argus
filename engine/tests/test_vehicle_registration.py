@@ -30,3 +30,13 @@ def test_common_city_abbreviation_with_i_matches():
 
 def test_no_match_in_unrelated_text():
     assert vehicle_registration.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_matches():
+    matches = vehicle_registration.detect("گاڑی نمبر پلیٹ LEA-1234 چوری ہوئی۔")
+    assert len(matches) == 1
+
+
+def test_roman_urdu_context_matches():
+    matches = vehicle_registration.detect("Gari number LEA-1234 checkpoint par dekhi gayi.")
+    assert len(matches) == 1

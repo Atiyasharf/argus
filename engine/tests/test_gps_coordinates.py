@@ -32,3 +32,15 @@ def test_out_of_range_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert gps_coordinates.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_context_is_high():
+    matches = gps_coordinates.detect("مقام: 31.5204, 74.3587 ریکارڈ ہوا۔")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_context_is_high():
+    matches = gps_coordinates.detect("Muqam: 31.5204, 74.3587 record hua.")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

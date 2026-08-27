@@ -123,6 +123,20 @@ tier is a plausibility heuristic (enough digits, not degenerate), not a real che
 tradeoff as `NTN`'s heuristic check digit, just with less to hold onto since there's no publicly
 documented scheme to approximate at all.
 
+**Urdu support.** Every `CONTEXT_KEYWORDS` list and every labeled-field regex (`MRN`, `DOB`,
+`NAME_ADDRESS_COMBO`, `BIOMETRIC_DATA`, `PASSWORD`, and Bucket C of `mentions.py`) across every detector in
+this package includes both an Urdu-script (Arabic-block) phrase and its Roman Urdu (Latin-script)
+transliteration alongside the English one - e.g. `CNIC` recognizes "شناختی کارڈ" and "shanakhti card" the
+same way it recognizes "identity card". `IP_ADDRESS`, `API_KEY`, and the format-matching part of
+`PASSWORD`'s label list are the deliberate exceptions - these are technical/developer-facing terms
+(config files, env vars) that are, in practice, never written in Urdu even in otherwise-Urdu documents, so
+adding contrived translations there would add noise without real coverage benefit. This does not require an
+NLP model or a language flag: matching is still plain regex/substring, now just against a longer keyword
+list per detector. `engine/detectors/base.py`'s `NEXT_LABELED_FIELD_BOUNDARY` (the shared "where does this
+labeled field's value end" regex used by `NAME_ADDRESS_COMBO`, `BIOMETRIC_DATA`, and `mentions.py`) uses
+`[^\W\d_]` ("any Unicode letter") rather than `[A-Za-z]`, so a following Urdu-script label is recognized as
+a field boundary the same way an English one is.
+
 `engine/detectors/__init__.py` exposes `detect_all(text) -> list[Match]`, which runs every detector, drops
 any match a different, strictly-more-confident detector's match fully contains (see
 [Known behaviors](#known-behaviors)), and merges what's left, sorted by start offset. Both `api/main.py`

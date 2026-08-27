@@ -17,6 +17,14 @@ CONTEXT_KEYWORDS = [
     "bank account",
     "swift",
     "beneficiary",
+    # Urdu-script and Roman Urdu for "account number" / "bank account" -
+    # کھاتہ (khata) and اکاؤنٹ (account, a common loanword) are both in
+    # everyday use on Pakistani bank forms.
+    "اکاؤنٹ نمبر",
+    "بینک اکاؤنٹ",
+    "کھاتہ نمبر",
+    "khata number",
+    "bank khata",
 ]
 
 

@@ -62,3 +62,18 @@ def test_bare_number_without_label_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert mrn.detect("Nothing sensitive here.") == []
+
+
+def test_urdu_script_label_self_satisfies_high_confidence():
+    text = "مریض نمبر: 123456 اپڈیٹ ہوا۔"
+    matches = mrn.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "123456"
+    assert matches[0].confidence == Confidence.HIGH
+
+
+def test_roman_urdu_label_self_satisfies_high_confidence():
+    text = "Mareez Number: 123456 update hua."
+    matches = mrn.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

@@ -27,11 +27,14 @@ NAME = "NAME_ADDRESS_COMBO"
 # "Label:"-looking token, not just end-of-line, fixes that without losing
 # genuine multi-word address/name text (a plain comma inside an address like
 # "House 1, Lahore" isn't itself a label and doesn't stop the capture).
+# Urdu-script (نام/پورا نام = "name"/"full name", پتہ = "address") and Roman
+# Urdu (Naam, Pata) label alternatives alongside the English ones.
 _NAME_LABEL = re.compile(
-    rf"\b(?:Full\s+Name|Name)\s*[:\-]\s*(\S[^\n\r]{{0,79}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
+    rf"\b(?:Full\s+Name|Name|پورا\s*نام|نام|Poora\s*Naam|Naam)\s*[:\-]\s*(\S[^\n\r]{{0,79}}?){NEXT_LABELED_FIELD_BOUNDARY}",
+    re.IGNORECASE,
 )
 _ADDRESS_LABEL = re.compile(
-    rf"\bAddress\s*[:\-]\s*(\S[^\n\r]{{0,119}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
+    rf"\b(?:Address|پتہ|Pata)\s*[:\-]\s*(\S[^\n\r]{{0,119}}?){NEXT_LABELED_FIELD_BOUNDARY}", re.IGNORECASE
 )
 
 # A single combined label - real forms/exports routinely have one column or
@@ -43,7 +46,8 @@ _ADDRESS_LABEL = re.compile(
 # this reaches High confidence directly rather than depending on
 # _looks_like_a_name.
 _COMBINED_LABEL = re.compile(
-    rf"\b(?:Full\s+)?Name\s*(?:and|/|&|\+)\s*Address\s*[:\-]\s*(\S[^\n\r]{{0,159}}?){NEXT_LABELED_FIELD_BOUNDARY}",
+    rf"\b(?:(?:Full\s+)?Name\s*(?:and|/|&|\+)\s*Address|نام\s*(?:اور|/)\s*پتہ|Naam\s*(?:aur|/)\s*Pata)"
+    rf"\s*[:\-]\s*(\S[^\n\r]{{0,159}}?){NEXT_LABELED_FIELD_BOUNDARY}",
     re.IGNORECASE,
 )
 

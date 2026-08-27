@@ -25,7 +25,22 @@ _GROUPED_4S = r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,7}"
 _AMEX = r"\d{4}[ -]\d{6}[ -]\d{5}"
 PATTERN = re.compile(rf"\b(?:{_GROUPED_4S}|{_AMEX}|{_COMPACT})\b")
 
-CONTEXT_KEYWORDS = ["card number", "credit card", "debit card", "cvv", "expiry", "visa", "mastercard", "amex"]
+CONTEXT_KEYWORDS = [
+    "card number",
+    "credit card",
+    "debit card",
+    "cvv",
+    "expiry",
+    "visa",
+    "mastercard",
+    "amex",
+    # Urdu-script for "credit card" / "debit card" / "card number" - all
+    # three are common loanwords, routinely written in Urdu script as-is on
+    # Pakistani bank statements/forms rather than translated.
+    "کریڈٹ کارڈ",
+    "ڈیبٹ کارڈ",
+    "کارڈ نمبر",
+]
 
 
 def luhn_valid(digits: str) -> bool:

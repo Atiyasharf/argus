@@ -19,7 +19,19 @@ NAME = "MOBILE_PK"
 # has no boundary), which would silently drop every +92-prefixed number.
 PATTERN = re.compile(r"(?<!\w)(?:\+92\s?|0092\s?|0)3(\d{2})[-\s]?\d{3}[-\s]?\d{4}\b")
 
-CONTEXT_KEYWORDS = ["mobile", "phone", "cell", "contact", "call", "whatsapp", "رابطہ"]
+CONTEXT_KEYWORDS = [
+    "mobile",
+    "phone",
+    "cell",
+    "contact",
+    "call",
+    "whatsapp",
+    "رابطہ",
+    # Urdu-script and Roman Urdu for "mobile number" / "contact number".
+    "موبائل نمبر",
+    "فون نمبر",
+    "rabta number",
+]
 
 # PTA-issued cellular operator prefixes (03XX), as several disjoint blocks
 # rather than one contiguous range: 300-349 is the long-established
