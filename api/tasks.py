@@ -2,12 +2,12 @@ import asyncio
 import base64
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import asyncpg
 from celery import Celery
 
 from api import crypto, custom_patterns, custom_policies, history, jobs, schedules
 from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
 from engine.connectors import db as db_connector
+from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
@@ -153,20 +153,17 @@ def scan_db_task(
         custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
 
         try:
-            conn = await asyncpg.connect(dsn)
-        except Exception:
+            matches, rows_scanned, result_columns = await db_dispatch.scan_database(
+                dsn, table, columns, limit, custom_defs
+            )
+        except db_dispatch.UnsupportedDatabaseScheme as exc:
+            return {"scan_id": scan_id, "error": str(exc)}
+        except db_dispatch.DatabaseConnectionError:
             # Same reasoning as the sync endpoint: don't forward driver internals,
             # the DSN carries credentials.
             return {"scan_id": scan_id, "error": "Could not connect to the database with the given DSN."}
-
-        try:
-            matches, rows_scanned, result_columns = await db_connector.scan_table(
-                conn, table, columns, limit, custom_defs
-            )
         except Exception as exc:
             return {"scan_id": scan_id, "error": f"Scan failed: {exc}"}
-        finally:
-            await conn.close()
 
         tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
         match_dicts = _match_dicts(matches, tiers)
