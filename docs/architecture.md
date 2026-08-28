@@ -410,11 +410,19 @@ themselves.
   - `db_dispatch.py`'s `engine_for_dsn(dsn)` maps a DSN's scheme (`postgresql://`/`postgres://`,
     `mysql://`/`mariadb://`, `mssql://`/`sqlserver://`, `oracle://`/`oracledb://`,
     `mongodb://`/`mongodb+srv://`) to the right module; `scan_database(...)` is what `api/main.py` and
-    `api/tasks.py` actually call — it opens a connection, scans, and always closes the connection
-    afterward, for whichever of the five engines the DSN names. A connection failure raises
+    `api/tasks.py` call for a single named table — it opens a connection, scans, and always closes the
+    connection afterward, for whichever of the five engines the DSN names. A connection failure raises
     `DatabaseConnectionError` (kept generic and DSN-safe by every caller, since a raw driver exception can
     echo the connection string, which carries credentials); a scan-phase failure (bad query, permissions)
     propagates with full detail, since that's caller input worth surfacing, not a credential leak risk.
+  - `discover_and_scan_database(...)` is the whole-database counterpart, backing
+    `POST /scan/db/discover/async` — every engine module also exposes `discover_tables(conn)` (a catalog
+    query: `information_schema.tables` for Postgres/MySQL/MSSQL, `user_tables` for Oracle;
+    `list_collection_names()` for MongoDB, the one non-SQL case), so this opens one connection, discovers
+    every table, then scans each over that same connection, tagging every match with
+    `metadata["table"]`. A per-table failure is appended to a `skipped` list (same shape as
+    `s3_connector.scan_prefix`'s own `skipped`) rather than aborting the whole run — one table with a
+    permissions issue shouldn't hide what every other table in the same database found.
 - **`s3.py`** — any S3-compatible object store (AWS S3, MinIO, DigitalOcean Spaces, ...) via `boto3`.
   - `fetch_object_text(bucket, key, ...)` — `head_object` first to check size (20MB cap, rejected before
     downloading), then `get_object` and decode via `file_connector.extract_text` (so every supported
@@ -503,6 +511,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /scan/file/async` | multipart file upload | Same, but enqueues `scan_file_task`, records the submission (see [Job tracking](#job-tracking-apijobspy)), and returns `{"job_id"}`; rejects files over 10MB before enqueueing |
 | `POST /scan/db` | `{"dsn", "table", "columns"?, "limit"?}` | Validates identifiers → `db_dispatch.scan_database` picks the engine from the DSN's scheme (Postgres/MySQL/MariaDB/SQL Server/Oracle/MongoDB) → 400 on unsupported scheme/connection/scan failure |
 | `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` and records the submission |
+| `POST /scan/db/discover/async` | `{"dsn", "max_tables"?, "limit"?}` (default 100/1000, cap 1000/10000) | **Async only** — no `table` at all; `db_dispatch.discover_and_scan_database` enumerates every table (collection, for MongoDB) the DSN's own user can see and scans each over one shared connection, mirroring `/scan/s3/prefix/async`'s "list, then scan each, skip a per-item failure rather than aborting" shape. Enqueues `scan_db_discover_task` and records the submission; no sync equivalent exists |
 | `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task`, records the submission, and returns `{"job_id"}` |
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |

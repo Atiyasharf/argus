@@ -34,6 +34,23 @@ def scan_rows(
     return matches
 
 
+async def discover_tables(conn: Any) -> List[str]:
+    """Every ordinary (non-view) table visible to the DSN's own user in the
+    `public` schema - the "what tables even exist" half of whole-database
+    discovery, one level up from discover_text_columns's "what columns does
+    *this* table have." `public` rather than every schema: matches how a
+    typical Postgres DSN's default search_path works, and keeps this
+    symmetric with every other engine here scoping discovery to the
+    connecting user's own default schema/database (Oracle's USER_TABLES,
+    MySQL/MSSQL's DATABASE()-scoped information_schema query)."""
+    rows = await conn.fetch(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+        "ORDER BY table_name"
+    )
+    return [row["table_name"] for row in rows]
+
+
 async def discover_text_columns(conn: Any, table: str) -> List[str]:
     validate_identifier(table)
     rows = await conn.fetch(

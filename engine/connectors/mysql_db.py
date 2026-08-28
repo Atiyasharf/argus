@@ -23,6 +23,17 @@ async def connect(parsed) -> "aiomysql.Connection":
     )
 
 
+async def discover_tables(conn: "aiomysql.Connection") -> List[str]:
+    async with conn.cursor() as cur:
+        await cur.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' "
+            "ORDER BY table_name"
+        )
+        rows = await cur.fetchall()
+    return [row[0] for row in rows]
+
+
 async def discover_text_columns(conn: "aiomysql.Connection", table: str) -> List[str]:
     validate_identifier(table)
     async with conn.cursor() as cur:

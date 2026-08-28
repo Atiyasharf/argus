@@ -8,13 +8,14 @@ import ExportButtons from '../components/ExportButtons'
 import RowExportButtons from '../components/RowExportButtons'
 
 const TIERS: Sensitivity[] = ['restricted', 'confidential', 'internal', 'public']
-const SCAN_TYPES: Array<ScanType | 'all'> = ['all', 'text', 'file', 'db', 's3', 's3_prefix']
+const SCAN_TYPES: Array<ScanType | 'all'> = ['all', 'text', 'file', 'db', 'db_discover', 's3', 's3_prefix']
 
 function summarizeSource(row: ScanHistorySummary): string {
   const s = row.source
   if (typeof s.filename === 'string') return s.filename
   if (typeof s.bucket === 'string' && typeof s.key === 'string') return `s3://${s.bucket}/${s.key}`
   if (typeof s.bucket === 'string' && typeof s.prefix === 'string') return `s3://${s.bucket}/${s.prefix}*`
+  if (Array.isArray(s.scanned_tables)) return `${s.scanned_tables.length} table(s)`
   if (typeof s.table === 'string') return s.table
   return '—'
 }

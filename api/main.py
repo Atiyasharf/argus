@@ -16,7 +16,7 @@ from api.custom_patterns import InvalidCustomPattern
 from api.custom_policies import InvalidCustomPolicy
 from api.integrations import InvalidIntegration
 from api.schedules import InvalidSchedule
-from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
+from api.tasks import celery_app, scan_db_discover_task, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
 from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
@@ -85,6 +85,12 @@ class DbScanRequest(BaseModel):
     dsn: str
     table: str
     columns: Optional[List[str]] = None
+    limit: int = Field(default=1000, gt=0, le=10000)
+
+
+class DbDiscoverScanRequest(BaseModel):
+    dsn: str
+    max_tables: int = Field(default=100, gt=0, le=1000)
     limit: int = Field(default=1000, gt=0, le=10000)
 
 
@@ -552,6 +558,21 @@ async def scan_db_async(request: DbScanRequest, policy: str = "default") -> JobR
     task = scan_db_task.delay(request.dsn, request.table, request.columns, request.limit, policy)
     # No DSN in source, same convention as history.record_scan's DB source metadata.
     await jobs.record_job(task.id, "db", policy, source={"table": request.table, "columns": request.columns})
+    return JobResponse(job_id=task.id)
+
+
+@app.post("/scan/db/discover/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
+async def scan_db_discover_async(request: DbDiscoverScanRequest, policy: str = "default") -> JobResponse:
+    # Async only, same reasoning as /scan/s3/prefix/async - scanning every
+    # table in a database (unknown count, unlike a single named table) is
+    # exactly the kind of work the queue exists for. No identifier validation
+    # needed up front here: unlike /scan/db, the caller never names a table -
+    # every table name comes from the database's own catalog, discovered
+    # server-side, so there's no caller-supplied identifier to check.
+    await _resolve_policy(policy)
+    task = scan_db_discover_task.delay(request.dsn, request.max_tables, request.limit, policy)
+    # No DSN in source, same convention as every other DB source metadata in this file.
+    await jobs.record_job(task.id, "db_discover", policy, source={"max_tables": request.max_tables})
     return JobResponse(job_id=task.id)
 
 

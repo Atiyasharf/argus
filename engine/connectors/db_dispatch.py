@@ -1,5 +1,5 @@
 import asyncio
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import SplitResult, urlsplit
 
 import asyncpg
@@ -27,6 +27,21 @@ _ENGINE_SCHEMES = {
 }
 
 SUPPORTED_SCHEMES = sorted(_ENGINE_SCHEMES)
+
+# Every engine module exposes the same five names (discover_tables,
+# discover_text_columns/discover_text_fields, fetch_rows, scan_table) - this
+# is what lets both scan_database and discover_and_scan_database below stay
+# generic across all five rather than needing a branch per function per
+# engine, the way an earlier version of this file did.
+_ENGINE_MODULES = {
+    "postgres": db,
+    "mysql": mysql_db,
+    "mssql": mssql_db,
+    "oracle": oracle_db,
+    "mongodb": mongo_db,
+}
+
+DEFAULT_MAX_TABLES = 100
 
 
 class UnsupportedDatabaseScheme(ValueError):
@@ -62,6 +77,80 @@ def engine_for_dsn(dsn: str) -> str:
         )
 
 
+async def _open_connection(engine: str, dsn: str, parsed: SplitResult) -> Any:
+    """Opens a connection for `engine`, wrapping any failure in
+    DatabaseConnectionError - shared by scan_database and
+    discover_and_scan_database so a connect failure gets the same DSN-safe
+    treatment either way. mssql_db's connect() is synchronous (see that
+    module's own comment on why - no async pytds), so it alone runs via
+    asyncio.to_thread rather than a bare await."""
+    try:
+        if engine == "postgres":
+            return await asyncpg.connect(dsn)
+        if engine == "mysql":
+            return await mysql_db.connect(parsed)
+        if engine == "mssql":
+            return await asyncio.to_thread(mssql_db.connect, parsed)
+        if engine == "oracle":
+            return await oracle_db.connect(parsed)
+        # engine == "mongodb" - motor's client constructor is fully lazy, it
+        # never opens a socket (see the mongodb branch of scan_database's
+        # predecessor for the fuller reasoning) - always "succeeds" here.
+        return mongo_db.connect(dsn)
+    except Exception as exc:
+        raise DatabaseConnectionError(str(exc)) from exc
+
+
+async def _close_connection(engine: str, conn: Any) -> None:
+    if engine == "mssql":
+        await asyncio.to_thread(conn.close)
+    elif engine == "mongodb" or engine == "mysql":
+        conn.close()  # both are synchronous, non-blocking calls (schedule/local cleanup only)
+    else:
+        await conn.close()
+
+
+async def _scan_table_via_conn(
+    engine: str,
+    module: Any,
+    conn: Any,
+    table: str,
+    columns: Optional[Sequence[str]],
+    limit: int,
+    custom_patterns: Optional[Sequence[CustomPatternDef]],
+) -> Tuple[List[Match], int, List[str]]:
+    if engine == "mssql":
+        return await asyncio.to_thread(module.scan_table, conn, table, columns, limit, custom_patterns)
+    if engine == "mongodb":
+        # Unlike every other engine, motor's client constructor never opens a
+        # socket (see _open_connection) - the first real server round trip
+        # happens here, so a genuinely bad DSN (unreachable host, bad auth, no
+        # database in the URI) and a scan-time issue are indistinguishable
+        # from out here. Both get the same DSN-safe DatabaseConnectionError
+        # treatment - an acceptable asymmetry with the SQL engines since
+        # MongoDB has no free-form query text to get wrong the way a
+        # malformed SQL statement would be, so little "helpful detail" is
+        # actually being given up by treating every failure this way.
+        try:
+            return await module.scan_table(conn, table, columns, limit, custom_patterns)
+        except Exception as exc:
+            raise DatabaseConnectionError(str(exc)) from exc
+    return await module.scan_table(conn, table, columns, limit, custom_patterns)
+
+
+async def _discover_tables_via_conn(engine: str, module: Any, conn: Any) -> List[str]:
+    if engine == "mssql":
+        return await asyncio.to_thread(module.discover_tables, conn)
+    if engine == "mongodb":
+        # Same reasoning as _scan_table_via_conn's mongodb branch above -
+        # this is often the very first real operation on the connection.
+        try:
+            return await module.discover_tables(conn)
+        except Exception as exc:
+            raise DatabaseConnectionError(str(exc)) from exc
+    return await module.discover_tables(conn)
+
+
 async def scan_database(
     dsn: str,
     table: str,
@@ -69,82 +158,82 @@ async def scan_database(
     limit: int,
     custom_patterns: Optional[Sequence[CustomPatternDef]] = None,
 ) -> Tuple[List[Match], int, List[str]]:
-    """Single entry point api/main.py and api/tasks.py call for every DB
-    scan, sync or async, regardless of engine - opens a connection
+    """Single entry point api/main.py and api/tasks.py call for every named-
+    table DB scan, sync or async, regardless of engine - opens a connection
     appropriate to the DSN's scheme, scans `table` (a collection name for
-    MongoDB), and always closes the connection afterward, centralizing what
-    used to be a raw `asyncpg.connect(...)` + try/finally repeated at every
-    call site (now Postgres-only-no-longer, so it had to move somewhere all
-    five engines share).
+    MongoDB), and always closes the connection afterward. See
+    discover_and_scan_database below for "scan every table" instead of one
+    named table.
 
     `UnsupportedDatabaseScheme` propagates as-is (caller-facing, not a server
     error); any other connection/scan failure is left to each caller's own
-    existing generic "Could not connect" / "Scan failed" handling, exactly as
-    before this module existed.
+    existing generic "Could not connect" / "Scan failed" handling.
     """
     engine = engine_for_dsn(dsn)
     parsed = parse_dsn(dsn)
+    module = _ENGINE_MODULES[engine]
 
-    if engine == "postgres":
-        try:
-            conn = await asyncpg.connect(dsn)
-        except Exception as exc:
-            raise DatabaseConnectionError(str(exc)) from exc
-        try:
-            return await db.scan_table(conn, table, columns, limit, custom_patterns)
-        finally:
-            await conn.close()
-
-    if engine == "mysql":
-        try:
-            conn = await mysql_db.connect(parsed)
-        except Exception as exc:
-            raise DatabaseConnectionError(str(exc)) from exc
-        try:
-            return await mysql_db.scan_table(conn, table, columns, limit, custom_patterns)
-        finally:
-            conn.close()
-
-    if engine == "mssql":
-        # pytds is synchronous (see mssql_db.py's module comment) - the only
-        # engine here that needs a thread handed off rather than an await.
-        def _run_sync() -> Tuple[List[Match], int, List[str]]:
-            try:
-                conn = mssql_db.connect(parsed)
-            except Exception as exc:
-                raise DatabaseConnectionError(str(exc)) from exc
-            try:
-                return mssql_db.scan_table(conn, table, columns, limit, custom_patterns)
-            finally:
-                conn.close()
-
-        return await asyncio.to_thread(_run_sync)
-
-    if engine == "oracle":
-        try:
-            conn = await oracle_db.connect(parsed)
-        except Exception as exc:
-            raise DatabaseConnectionError(str(exc)) from exc
-        try:
-            return await oracle_db.scan_table(conn, table, columns, limit, custom_patterns)
-        finally:
-            await conn.close()
-
-    # engine == "mongodb"
-    client = mongo_db.connect(dsn)
+    conn = await _open_connection(engine, dsn, parsed)
     try:
-        # Unlike every other engine here, motor's client constructor is fully
-        # lazy - it never opens a socket, so there's no separate "connect"
-        # step to wrap; the first real server round trip happens inside
-        # scan_table itself. A genuinely bad DSN (unreachable host, bad auth,
-        # no database in the URI) and a scan-time issue are therefore
-        # indistinguishable from out here, so both get the same DSN-safe
-        # generic treatment - an acceptable asymmetry with the SQL engines
-        # since MongoDB has no free-form query text to get wrong the way a
-        # malformed SQL statement would be, so there's little "helpful detail"
-        # being given up by treating every failure this way.
-        return await mongo_db.scan_table(client, table, columns, limit, custom_patterns)
-    except Exception as exc:
-        raise DatabaseConnectionError(str(exc)) from exc
+        return await _scan_table_via_conn(engine, module, conn, table, columns, limit, custom_patterns)
     finally:
-        client.close()
+        await _close_connection(engine, conn)
+
+
+async def discover_and_scan_database(
+    dsn: str,
+    max_tables: int = DEFAULT_MAX_TABLES,
+    limit: int = 1000,
+    custom_patterns: Optional[Sequence[CustomPatternDef]] = None,
+) -> Dict[str, Any]:
+    """Enumerates every table (collection, for MongoDB) the DSN's own user
+    can see and scans each in turn over one shared connection - the whole-
+    database analogue of engine/connectors/s3.py's scan_prefix (list, then
+    fetch+detect each item, skip a per-item failure rather than aborting the
+    whole run rather than needing every table named up front the way
+    scan_database above does).
+
+    Returns {"matches": [...], "scanned_tables": [...], "skipped": [...],
+    "truncated": bool} - `skipped` is a list of {"table": ..., "reason":
+    ...}, same shape as scan_prefix's `skipped`. `truncated` is True when
+    more tables exist than `max_tables` allowed scanning - only the first
+    `max_tables` (in each engine's own discover_tables ordering) are
+    scanned, the same bounded-worst-case reasoning as scan_prefix's
+    `max_objects`.
+    """
+    engine = engine_for_dsn(dsn)
+    parsed = parse_dsn(dsn)
+    module = _ENGINE_MODULES[engine]
+
+    conn = await _open_connection(engine, dsn, parsed)
+    try:
+        all_tables = await _discover_tables_via_conn(engine, module, conn)
+        truncated = len(all_tables) > max_tables
+        tables = all_tables[:max_tables]
+
+        matches: List[Match] = []
+        scanned_tables: List[str] = []
+        skipped: List[Dict[str, str]] = []
+
+        for table in tables:
+            try:
+                table_matches, _rows_scanned, _columns = await _scan_table_via_conn(
+                    engine, module, conn, table, None, limit, custom_patterns
+                )
+            except Exception as exc:
+                skipped.append({"table": table, "reason": str(exc)})
+                continue
+
+            scanned_tables.append(table)
+            for match in table_matches:
+                match.metadata = {**match.metadata, "table": table}
+            matches.extend(table_matches)
+
+        return {
+            "matches": matches,
+            "scanned_tables": scanned_tables,
+            "skipped": skipped,
+            "truncated": truncated,
+        }
+    finally:
+        await _close_connection(engine, conn)

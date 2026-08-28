@@ -28,6 +28,15 @@ def connect(dsn: str) -> "AsyncIOMotorClient":
     return AsyncIOMotorClient(dsn, serverSelectionTimeoutMS=5000)
 
 
+async def discover_tables(conn: "AsyncIOMotorClient") -> List[str]:
+    """Named `discover_tables`, not `discover_collections`, to match every
+    other engine module's signature (same reasoning as scan_table's own
+    `table` parameter above) - lets db_dispatch.py's whole-database
+    discovery loop call this generically across all five engines."""
+    db = conn.get_default_database()
+    return sorted(await db.list_collection_names())
+
+
 async def discover_text_fields(conn: "AsyncIOMotorClient", collection: str) -> List[str]:
     validate_identifier(collection)
     db = conn.get_default_database()
