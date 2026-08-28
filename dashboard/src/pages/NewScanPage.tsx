@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router'
 import {
   ApiError,
   getJob,
+  submitDbDiscoverScan,
   submitDbScan,
   submitDbScanAsync,
   submitFileScan,
@@ -16,21 +17,23 @@ import type { ScanResult } from '../types'
 import ScanReportView from '../components/ScanReportView'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-type Mode = 'text' | 'file' | 'db' | 's3' | 's3prefix'
+type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix'
 
-const MODES: Mode[] = ['text', 'file', 'db', 's3', 's3prefix']
+const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix']
 
 const MODE_LABELS: Record<Mode, string> = {
   text: 'Text',
   file: 'File',
   db: 'Database',
+  dbdiscover: 'Discover DB',
   s3: 'S3',
   s3prefix: 'S3 Prefix',
 }
 
-// s3prefix has no sync endpoint at all - listing+scanning N objects is exactly
-// the kind of work the job queue exists for - so it's always async and has
-// no "run in background" toggle to show.
+// dbdiscover/s3prefix have no sync endpoint at all - listing+scanning an
+// unknown number of tables/objects is exactly the kind of work the job queue
+// exists for - so both are always async and have no "run in background"
+// toggle to show.
 const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
 
 const JOB_POLL_INTERVAL_MS = 800
@@ -45,6 +48,7 @@ function sourceOf(result: ScanResult): Record<string, unknown> {
   if (result.bucket !== undefined) source.bucket = result.bucket
   if (result.key !== undefined) source.key = result.key
   if (result.prefix !== undefined) source.prefix = result.prefix
+  if (result.scanned_tables !== undefined) source.scanned_tables = result.scanned_tables
   return source
 }
 
@@ -97,6 +101,7 @@ export default function NewScanPage() {
   const [table, setTable] = useState('')
   const [columns, setColumns] = useState('')
   const [limit, setLimit] = useState('')
+  const [maxTables, setMaxTables] = useState('')
 
   const [bucket, setBucket] = useState('')
   const [objectKey, setObjectKey] = useState('')
@@ -115,9 +120,11 @@ export default function NewScanPage() {
         ? file !== null
         : mode === 'db'
           ? dsn.trim().length > 0 && table.trim().length > 0
-          : mode === 's3'
-            ? bucket.trim().length > 0 && objectKey.trim().length > 0
-            : bucket.trim().length > 0
+          : mode === 'dbdiscover'
+            ? dsn.trim().length > 0
+            : mode === 's3'
+              ? bucket.trim().length > 0 && objectKey.trim().length > 0
+              : bucket.trim().length > 0
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -138,6 +145,14 @@ export default function NewScanPage() {
           bucket,
           prefix,
           maxObjects.trim() ? Number(maxObjects) : undefined,
+          policy,
+        )
+        setResult(await waitForJob(job_id, setJobStatus))
+      } else if (mode === 'dbdiscover') {
+        const { job_id } = await submitDbDiscoverScan(
+          dsn,
+          maxTables.trim() ? Number(maxTables) : undefined,
+          parsedLimit,
           policy,
         )
         setResult(await waitForJob(job_id, setJobStatus))
@@ -290,6 +305,50 @@ export default function NewScanPage() {
           </div>
         )}
 
+        {mode === 'dbdiscover' && (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-[var(--ink-faint)]">
+              Always runs in the background — no table name needed. Every table (or MongoDB collection) the
+              DSN's user can see is discovered and scanned on its own; a table Argus can't scan (permissions,
+              a transient error) is skipped, not fatal. Supports PostgreSQL, MySQL/MariaDB, SQL Server,
+              Oracle, and MongoDB.
+            </p>
+            <Field label="Connection string (DSN)">
+              <input
+                type="password"
+                autoComplete="off"
+                value={dsn}
+                onChange={(e) => setDsn(e.target.value)}
+                placeholder="postgresql://user:password@host:5432/dbname"
+                className={inputClass}
+              />
+            </Field>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Max tables (optional, cap 1000)">
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={maxTables}
+                  onChange={(e) => setMaxTables(e.target.value)}
+                  placeholder="100"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Row limit per table (optional)">
+                <input
+                  type="number"
+                  min={1}
+                  value={limit}
+                  onChange={(e) => setLimit(e.target.value)}
+                  placeholder="1000"
+                  className={inputClass}
+                />
+              </Field>
+            </div>
+          </div>
+        )}
+
         {mode === 's3' && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Bucket">
@@ -374,34 +433,38 @@ export default function NewScanPage() {
           </div>
           <ScanReportView
             id={result.scan_id}
-            scanType={mode === 's3prefix' ? 's3_prefix' : mode}
-            mode={mode === 's3prefix' || runAsync ? 'async' : 'sync'}
+            scanType={mode === 's3prefix' ? 's3_prefix' : mode === 'dbdiscover' ? 'db_discover' : mode}
+            mode={mode === 's3prefix' || mode === 'dbdiscover' || runAsync ? 'async' : 'sync'}
             policy={result.policy}
             classification={result.classification}
             source={sourceOf(result)}
             matches={result.matches}
             filenamePrefix={`argus-scan-${result.scan_id}`}
             extra={
-              result.scanned_keys && (
+              (result.scanned_keys || result.scanned_tables) && (
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
                   <p>
-                    Scanned {result.scanned_keys.length} object{result.scanned_keys.length === 1 ? '' : 's'}
+                    {result.scanned_keys
+                      ? `Scanned ${result.scanned_keys.length} object${result.scanned_keys.length === 1 ? '' : 's'}`
+                      : `Scanned ${result.scanned_tables!.length} table${result.scanned_tables!.length === 1 ? '' : 's'}`}
                     {result.truncated && (
                       <span className="font-medium text-[var(--tier-confidential)]">
                         {' '}
-                        · truncated — more objects exist beyond the cap, narrow the prefix to see the rest
+                        · truncated — more {result.scanned_keys ? 'objects' : 'tables'} exist beyond the cap
+                        {result.scanned_keys ? ', narrow the prefix to see the rest' : ''}
                       </span>
                     )}
                   </p>
                   {result.skipped && result.skipped.length > 0 && (
                     <details className="mt-1">
                       <summary className="cursor-pointer">
-                        Skipped {result.skipped.length} object{result.skipped.length === 1 ? '' : 's'}
+                        Skipped {result.skipped.length} {result.scanned_keys ? 'object' : 'table'}
+                        {result.skipped.length === 1 ? '' : 's'}
                       </summary>
                       <ul className="mt-1 list-disc pl-4">
                         {result.skipped.map((s) => (
-                          <li key={s.key}>
-                            <code>{s.key}</code>: {s.reason}
+                          <li key={s.key ?? s.table}>
+                            <code>{s.key ?? s.table}</code>: {s.reason}
                           </li>
                         ))}
                       </ul>

@@ -189,6 +189,73 @@ def scan_db_task(
     return _run_coro(_run())
 
 
+@celery_app.task(name="argus.scan_db_discover", bind=True)
+def scan_db_discover_task(self, dsn: str, max_tables: int, limit: int, policy: str = "default") -> Dict[str, Any]:
+    """Whole-database analogue of scan_s3_prefix_task above - discover every
+    table (via db_dispatch.discover_and_scan_database) rather than scanning
+    one caller-named table. No identifier validation needed up front here
+    (unlike scan_db_task) - every table name comes from the database's own
+    catalog, not from caller input."""
+    scan_id = self.request.id
+
+    async def _run() -> Dict[str, Any]:
+        base_policy, policy_tiers = await _resolve_policy_async(policy)
+        custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
+
+        try:
+            result = await db_dispatch.discover_and_scan_database(dsn, max_tables, limit, custom_defs)
+        except db_dispatch.UnsupportedDatabaseScheme as exc:
+            return {"scan_id": scan_id, "error": str(exc)}
+        except db_dispatch.DatabaseConnectionError:
+            # Same reasoning as scan_db_task: don't forward driver internals,
+            # the DSN carries credentials.
+            return {"scan_id": scan_id, "error": "Could not connect to the database with the given DSN."}
+        except Exception as exc:
+            return {"scan_id": scan_id, "error": f"Scan failed: {exc}"}
+
+        matches = result["matches"]
+        tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
+        match_dicts = [
+            {
+                "type": match.detector,
+                "text": match.text,
+                "start": match.start,
+                "end": match.end,
+                "confidence": match.confidence.value,
+                "sensitivity": tier.value,
+                "table": match.metadata["table"],
+                "column": match.metadata["column"],
+                "row": match.metadata["row"],
+            }
+            for match, tier in zip(matches, tiers)
+        ]
+        await history.record_scan(
+            scan_id,
+            "db_discover",
+            "async",
+            policy,
+            overall.value,
+            match_dicts,
+            source={
+                "max_tables": max_tables,
+                "scanned_tables": result["scanned_tables"],
+                "skipped": result["skipped"],
+                "truncated": result["truncated"],
+            },
+        )
+        return {
+            "scan_id": scan_id,
+            "policy": policy,
+            "classification": overall.value,
+            "scanned_tables": result["scanned_tables"],
+            "skipped": result["skipped"],
+            "truncated": result["truncated"],
+            "matches": match_dicts,
+        }
+
+    return _run_coro(_run())
+
+
 @celery_app.task(name="argus.scan_s3", bind=True)
 def scan_s3_task(self, bucket: str, key: str, policy: str = "default") -> Dict[str, Any]:
     scan_id = self.request.id

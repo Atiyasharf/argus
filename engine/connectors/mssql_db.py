@@ -31,6 +31,16 @@ def connect(parsed) -> "pytds.Connection":
     )
 
 
+def discover_tables(conn: "pytds.Connection") -> List[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
+        )
+        rows = cur.fetchall()
+    return [row["TABLE_NAME"] for row in rows]
+
+
 def discover_text_columns(conn: "pytds.Connection", table: str) -> List[str]:
     validate_identifier(table)
     with conn.cursor() as cur:

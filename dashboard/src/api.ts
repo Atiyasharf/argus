@@ -158,6 +158,19 @@ export function submitS3PrefixScan(
   })
 }
 
+export function submitDbDiscoverScan(
+  dsn: string,
+  maxTables: number | undefined,
+  limit: number | undefined,
+  policy: string,
+): Promise<JobRef> {
+  return request<JobRef>(`/scan/db/discover/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dsn, max_tables: maxTables, limit }),
+  })
+}
+
 export function getJob(jobId: string): Promise<JobStatusResult> {
   return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
 }

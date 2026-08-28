@@ -31,6 +31,15 @@ def _rows_as_dicts(cursor, rows: List[Tuple]) -> List[Dict[str, Any]]:
     return [dict(zip(columns, row)) for row in rows]
 
 
+async def discover_tables(conn: "oracledb.AsyncConnection") -> List[str]:
+    # USER_TABLES (not ALL_TABLES) - same "connecting user's own tables only"
+    # scoping as discover_text_columns's USER_TAB_COLUMNS below.
+    cursor = conn.cursor()
+    await cursor.execute("SELECT table_name FROM user_tables ORDER BY table_name")
+    rows = await cursor.fetchall()
+    return [row[0] for row in rows]
+
+
 async def discover_text_columns(conn: "oracledb.AsyncConnection", table: str) -> List[str]:
     validate_identifier(table)
     cursor = conn.cursor()

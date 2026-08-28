@@ -12,6 +12,13 @@ interface MatchLike {
   column?: string
   row?: number
   key?: string
+  table?: string
+}
+
+function locationOf(m: MatchLike): string {
+  if (m.table !== undefined) return `${m.table} · ${m.column ?? '—'} · row ${m.row}`
+  if (m.column !== undefined) return `${m.column} · row ${m.row}`
+  return m.key ?? '—'
 }
 
 export default function MatchesTable({ matches }: { matches: MatchLike[] }) {
@@ -20,7 +27,7 @@ export default function MatchesTable({ matches }: { matches: MatchLike[] }) {
   }
 
   const hasText = matches.some((m) => m.text !== undefined)
-  const hasLocation = matches.some((m) => m.column !== undefined || m.key !== undefined)
+  const hasLocation = matches.some((m) => m.column !== undefined || m.key !== undefined || m.table !== undefined)
 
   return (
     <div className="overflow-x-auto rounded-xl border border-[var(--border)]">
@@ -43,11 +50,7 @@ export default function MatchesTable({ matches }: { matches: MatchLike[] }) {
               <td className="px-3 py-2 font-mono text-xs text-[var(--ink-muted)]">
                 {m.start}–{m.end}
               </td>
-              {hasLocation && (
-                <td className="px-3 py-2 text-xs text-[var(--ink-muted)]">
-                  {m.column !== undefined ? `${m.column} · row ${m.row}` : (m.key ?? '—')}
-                </td>
-              )}
+              {hasLocation && <td className="px-3 py-2 text-xs text-[var(--ink-muted)]">{locationOf(m)}</td>}
               <td className="px-3 py-2">
                 <ConfidenceBadge level={m.confidence} />
               </td>

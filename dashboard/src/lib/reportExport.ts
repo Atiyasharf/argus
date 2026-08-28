@@ -16,6 +16,7 @@ export interface ReportMatch {
   column?: string
   row?: number
   key?: string
+  table?: string
 }
 
 export interface SingleScanReport {
@@ -33,11 +34,13 @@ export function describeReportSource(source: Record<string, unknown>): string {
   if (typeof source.filename === 'string') return source.filename
   if (typeof source.bucket === 'string' && typeof source.key === 'string') return `s3://${source.bucket}/${source.key}`
   if (typeof source.bucket === 'string' && typeof source.prefix === 'string') return `s3://${source.bucket}/${source.prefix}*`
+  if (Array.isArray(source.scanned_tables)) return `${source.scanned_tables.length} table(s) (whole-database discovery)`
   if (typeof source.table === 'string') return String(source.table)
   return '—'
 }
 
 function matchLocation(m: ReportMatch): string {
+  if (m.table !== undefined) return `${m.table} · ${m.column ?? '—'} · row ${m.row}`
   if (m.column !== undefined) return `${m.column} · row ${m.row}`
   if (m.key !== undefined) return m.key
   return '—'

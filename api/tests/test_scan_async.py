@@ -1,5 +1,8 @@
+import asyncio
+import os
 import time
 
+import asyncpg
 import pytest
 import redis
 from fastapi.testclient import TestClient
@@ -7,6 +10,7 @@ from fastapi.testclient import TestClient
 from api.config import REDIS_URL
 from api.main import app
 from api.tasks import celery_app
+from api.tests.test_scan_db import TEST_DSN, requires_db
 
 client = TestClient(app)
 
@@ -113,3 +117,53 @@ def test_scan_s3_prefix_async_returns_job_id():
     response = client.post("/scan/s3/prefix/async", json={"bucket": "argus-test", "prefix": "customers/"})
     assert response.status_code == 200
     assert "job_id" in response.json()
+
+
+@requires_worker
+@requires_db
+def test_scan_db_discover_async_round_trip():
+    # Unlike every other test in this file, this one needs the actual
+    # containerized `worker` service to open the DB connection itself (the
+    # sync /scan/db endpoint runs in-process via TestClient on the host, but
+    # an async task only executes once Celery's real worker picks it up from
+    # Redis) - so the DSN handed to the API has to be reachable *from inside
+    # that container*, where "localhost" means the worker container itself,
+    # not this host. `postgres` is the docker-compose service's own internal
+    # DNS name (see deploy/docker-compose.dev.yml's DATABASE_URL), reachable
+    # from any container on the same compose network. Setup/teardown still
+    # use TEST_DSN (host-reachable) since those run directly in this process.
+    worker_dsn = os.environ.get("TEST_DATABASE_URL_FOR_WORKER", TEST_DSN.replace("localhost", "postgres"))
+
+    async def _setup() -> None:
+        conn = await asyncpg.connect(TEST_DSN)
+        try:
+            await conn.execute("DROP TABLE IF EXISTS argus_test_discover_a")
+            await conn.execute("CREATE TABLE argus_test_discover_a (id serial primary key, notes text)")
+            await conn.execute("INSERT INTO argus_test_discover_a (notes) VALUES ($1)", "Customer CNIC is 42101-1234567-1.")
+        finally:
+            await conn.close()
+
+    async def _teardown() -> None:
+        conn = await asyncpg.connect(TEST_DSN)
+        try:
+            await conn.execute("DROP TABLE IF EXISTS argus_test_discover_a")
+        finally:
+            await conn.close()
+
+    asyncio.run(_setup())
+    try:
+        response = client.post("/scan/db/discover/async", json={"dsn": worker_dsn})
+        assert response.status_code == 200
+        job_id = response.json()["job_id"]
+
+        body = _poll_job(job_id)
+        assert body["status"] == "success"
+        result = body["result"]
+        assert "argus_test_discover_a" in result["scanned_tables"]
+        cnic_matches = [
+            m for m in result["matches"] if m["type"] == "CNIC" and m["table"] == "argus_test_discover_a"
+        ]
+        assert len(cnic_matches) == 1
+        assert cnic_matches[0]["confidence"] == "high"
+    finally:
+        asyncio.run(_teardown())

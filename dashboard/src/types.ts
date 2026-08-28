@@ -1,6 +1,6 @@
 export type Confidence = 'low' | 'medium' | 'high'
 export type Sensitivity = 'public' | 'internal' | 'confidential' | 'restricted'
-export type ScanType = 'text' | 'file' | 'db' | 's3' | 's3_prefix'
+export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix'
 export type ScanMode = 'sync' | 'async'
 
 export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare'] as const
@@ -16,10 +16,17 @@ export interface Match {
   column?: string
   row?: number
   key?: string
+  /** Set only for db_discover matches - which table (or MongoDB collection)
+   * this match came from, since a whole-database scan covers many at once. */
+  table?: string
 }
 
+/** A source item the scan couldn't cover - `key` for an S3 object
+ * (s3_prefix), `table` for a database table/collection (db_discover). Never
+ * both on the same entry. */
 export interface SkippedObject {
-  key: string
+  key?: string
+  table?: string
   reason: string
 }
 
@@ -36,6 +43,8 @@ export interface ScanResult {
   key?: string
   prefix?: string
   scanned_keys?: string[]
+  /** db_discover only - every table (or collection) actually scanned. */
+  scanned_tables?: string[]
   skipped?: SkippedObject[]
   truncated?: boolean
 }
@@ -62,6 +71,7 @@ export interface HistoryMatch {
   column?: string
   row?: number
   key?: string
+  table?: string
 }
 
 export interface ScanHistorySummary {
