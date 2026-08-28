@@ -240,7 +240,7 @@ export function listSchedules(): Promise<ScheduledScan[]> {
 }
 
 export function createSchedule(params: {
-  scanType: 'db' | 's3' | 's3_prefix'
+  scanType: 'db' | 'db_discover' | 's3' | 's3_prefix'
   policy: string
   intervalMinutes: number
   bucket?: string
@@ -251,6 +251,7 @@ export function createSchedule(params: {
   table?: string
   columns?: string[]
   limit?: number
+  maxTables?: number
 }): Promise<ScheduledScan> {
   return request<ScheduledScan>('/schedules', {
     method: 'POST',
@@ -267,6 +268,7 @@ export function createSchedule(params: {
       table: params.table,
       columns: params.columns && params.columns.length > 0 ? params.columns : undefined,
       limit: params.limit,
+      max_tables: params.maxTables,
     }),
   })
 }

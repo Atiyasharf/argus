@@ -183,7 +183,7 @@ export interface IntegrationCreated extends Integration {
  * dashboard only ever writes them once, at creation. `last_run_status` means
  * "did the enqueue succeed", not "did the scan succeed" - check last_job_id
  * on the Jobs/History pages for the actual outcome. */
-export type ScheduleScanType = 'db' | 's3' | 's3_prefix' | 'file'
+export type ScheduleScanType = 'db' | 'db_discover' | 's3' | 's3_prefix' | 'file'
 
 export interface ScheduledScan {
   id: string

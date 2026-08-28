@@ -36,7 +36,7 @@ _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_scheduled_scans_due ON sched
 # Same per-database-not-per-connection reasoning as history._schema_ready / jobs._schema_ready.
 _schema_ready = False
 
-_SCAN_TYPES = {"db", "s3", "s3_prefix", "file"}
+_SCAN_TYPES = {"db", "db_discover", "s3", "s3_prefix", "file"}
 
 # The Celery Beat poll runs every 60s (see api/tasks.py) - anything shorter than
 # this floor couldn't actually run more often than that anyway, so a smaller
@@ -98,6 +98,16 @@ def _validate_source(
             raise InvalidSchedule("A database schedule needs a connection string")
         if not config.get("table"):
             raise InvalidSchedule("A database schedule needs a table name")
+        try:
+            return crypto.encrypt_dsn(dsn)
+        except crypto.EncryptionKeyUnavailable as exc:
+            raise InvalidSchedule(str(exc)) from exc
+    elif scan_type == "db_discover":
+        # No table requirement, unlike "db" above - every table name comes
+        # from the database's own catalog at firing time, the same reasoning
+        # POST /scan/db/discover/async already uses.
+        if not dsn or not dsn.strip():
+            raise InvalidSchedule("A database discovery schedule needs a connection string")
         try:
             return crypto.encrypt_dsn(dsn)
         except crypto.EncryptionKeyUnavailable as exc:

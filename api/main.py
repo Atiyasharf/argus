@@ -210,7 +210,7 @@ class CustomPatternListResponse(BaseModel):
 
 
 class ScheduleCreateRequest(BaseModel):
-    scan_type: str  # 'db' | 's3' | 's3_prefix' - file schedules use POST /schedules/file instead
+    scan_type: str  # 'db' | 'db_discover' | 's3' | 's3_prefix' - file schedules use POST /schedules/file instead
     policy: str = "default"
     interval_minutes: int = Field(default=60, ge=5)
     # s3 / s3_prefix
@@ -218,12 +218,14 @@ class ScheduleCreateRequest(BaseModel):
     key: Optional[str] = None
     prefix: Optional[str] = None
     max_objects: Optional[int] = Field(default=None, gt=0, le=5000)
-    # db - dsn is encrypted at rest (api/crypto.py) the moment this request is
-    # handled, never stored or logged in plaintext.
+    # db / db_discover - dsn is encrypted at rest (api/crypto.py) the moment
+    # this request is handled, never stored or logged in plaintext.
     dsn: Optional[str] = None
     table: Optional[str] = None
     columns: Optional[List[str]] = None
     limit: Optional[int] = Field(default=None, gt=0, le=10000)
+    # db_discover only
+    max_tables: Optional[int] = Field(default=None, gt=0, le=1000)
 
 
 class ScheduleUpdateRequest(BaseModel):
@@ -782,10 +784,13 @@ async def delete_custom_pattern(pattern_id: str) -> dict:
 
 @app.post("/schedules", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
-    if request.scan_type not in ("db", "s3", "s3_prefix"):
+    if request.scan_type not in ("db", "db_discover", "s3", "s3_prefix"):
         raise HTTPException(
             status_code=400,
-            detail="scan_type must be 'db', 's3', or 's3_prefix' here - use POST /schedules/file for file schedules",
+            detail=(
+                "scan_type must be 'db', 'db_discover', 's3', or 's3_prefix' here - use POST /schedules/file "
+                "for file schedules"
+            ),
         )
 
     if request.scan_type == "db":
@@ -796,6 +801,9 @@ async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         config = {"table": request.table, "columns": request.columns, "limit": request.limit or 1000}
+    elif request.scan_type == "db_discover":
+        # No table/column identifiers to validate - see POST /scan/db/discover/async's own reasoning.
+        config = {"max_tables": request.max_tables or 100, "limit": request.limit or 1000}
     elif request.scan_type == "s3":
         config = {"bucket": request.bucket, "key": request.key}
     else:  # s3_prefix
