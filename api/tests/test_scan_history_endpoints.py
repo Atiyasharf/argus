@@ -124,6 +124,25 @@ def test_get_scan_history_404s_for_unknown_id():
 
 
 @requires_db
+def test_data_map_endpoint_returns_sources_with_findings(monkeypatch):
+    headers = _auth_headers(monkeypatch)
+    scan_response = client.post(
+        "/scan/file",
+        files={"file": ("argus_data_map_endpoint_test.txt", b"CNIC 42101-1234567-1 in this file.", "text/plain")},
+        headers=headers,
+    )
+    assert scan_response.status_code == 200
+
+    response = client.get("/data-map", headers=headers)
+    assert response.status_code == 200
+    sources = response.json()["sources"]
+    matching = [s for s in sources if s["source_key"] == "argus_data_map_endpoint_test.txt"]
+    assert len(matching) == 1
+    assert matching[0]["source_kind"] == "file"
+    assert matching[0]["classification"] == "restricted"
+
+
+@requires_db
 def test_delete_scan_history_removes_it(monkeypatch):
     headers = _auth_headers(monkeypatch)
     scan_response = client.post(

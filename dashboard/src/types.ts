@@ -100,6 +100,25 @@ export interface TierCounts {
   public: number
 }
 
+/** One row per GET /data-map entry - a distinct source (a file, a database
+ * table, or an S3 object), not a scan. `source_kind` is 'file' | 'db_table' |
+ * 's3_object'; `classification` is the *highest* tier ever observed for this
+ * source across every scan that touched it, not just the most recent one -
+ * see api/history.py's data_map() for why. A `db`/`db_discover` table named
+ * "customers" and an `s3`/`s3_prefix` object at the same bucket+key both
+ * merge into one row regardless of which scan type found them; two
+ * *different* databases each having a table with the same name are
+ * indistinguishable here (no DSN is ever persisted) and will also merge -
+ * a known, accepted limitation, not a bug. */
+export interface DataMapEntry {
+  source_kind: 'file' | 'db_table' | 's3_object'
+  source_key: string
+  classification: Sensitivity
+  last_scanned_at: string
+  scan_count: number
+  latest_scan_id: string
+}
+
 /** Aggregate counts from GET /scans/stats - computed server-side (COUNT(*)),
  * not derived from a fetched, 200-row-capped listScans() page. The top-level
  * fields are per-*scan* counts - each scan counted once, under its single

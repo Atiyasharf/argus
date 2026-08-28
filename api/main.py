@@ -166,6 +166,19 @@ class TierCounts(BaseModel):
     public: int
 
 
+class DataMapEntry(BaseModel):
+    source_kind: str
+    source_key: str
+    classification: str
+    last_scanned_at: str
+    scan_count: int
+    latest_scan_id: str
+
+
+class DataMapResponse(BaseModel):
+    sources: List[DataMapEntry]
+
+
 class ScanHistoryStatsResponse(BaseModel):
     total: int
     restricted: int
@@ -704,6 +717,16 @@ async def scan_history_stats() -> ScanHistoryStatsResponse:
     match_counts = await history.count_matches_by_classification()
     total = sum(counts.values())
     return ScanHistoryStatsResponse(total=total, match_totals=TierCounts(**match_counts), **counts)
+
+
+@app.get("/data-map", response_model=DataMapResponse, dependencies=[Depends(require_api_key)])
+async def data_map(limit: int = 200) -> DataMapResponse:
+    # No route-ordering concern here (unlike /scans/stats vs /scans/{scan_id}) -
+    # `/data-map` shares no path prefix with any parameterized route. Placed
+    # next to /scans/stats anyway since both are scan_history aggregates.
+    limit = max(1, min(limit, 500))
+    rows = await history.data_map(limit=limit)
+    return DataMapResponse(sources=[DataMapEntry(**row) for row in rows])
 
 
 @app.get("/scans/{scan_id}", response_model=ScanHistoryDetail, dependencies=[Depends(require_api_key)])

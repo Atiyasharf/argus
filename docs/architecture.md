@@ -520,6 +520,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /jobs/{job_id}/retry` | — | Re-enqueues a failed job's original request; `s3`/`s3_prefix` only — see [Job retry](#job-retry) |
 | `GET /scans` | `?limit=50&scan_type=<optional>` (limit capped at 200) | Recent scan history, newest first, without full match details |
 | `GET /scans/{scan_id}` | — | One scan's full record, including matches; 400 on a malformed id, 404 if not found |
+| `GET /data-map` | `?limit=200` (capped at 500) | `history.data_map` — one row per distinct source (file/table/S3 object) with a finding, not per scan, showing the highest tier ever seen; see the function's own docstring for the merge/exclusion rules |
 | `DELETE /scans/{scan_id}` | — | Deletes one record on demand; `{"deleted": true, "id": ...}`; same 400/404 validation as `GET` |
 | `POST /patterns` | `{"name", "pattern", "tier"}` | Creates a custom detector — see [Custom patterns](#custom-patterns-enginedetectorscustompy) |
 | `GET /patterns` | — | Every custom pattern, enabled or not, newest first |
