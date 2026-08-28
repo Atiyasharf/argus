@@ -29,7 +29,8 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
         ▲
         │
  engine/connectors
- (file.py, db.py, s3.py — turn a source into plain text or row/column values)
+ (file.py, db.py + mysql_db.py/mssql_db.py/oracle_db.py/mongo_db.py + db_dispatch.py, s3.py —
+  turn a source into plain text or row/column values)
 ```
 
 ## Repo layout
@@ -37,7 +38,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
 ```
 engine/
   detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, passport.py, base.py
-  connectors/      file.py, db.py, s3.py
+  connectors/      file.py, db.py, mysql_db.py, mssql_db.py, oracle_db.py, mongo_db.py, db_dispatch.py, s3.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
@@ -379,16 +380,41 @@ themselves.
     verify, for formats neither app has defaulted to in two decades. Image formats other than `.png`
     (e.g. `.jpg`) aren't wired up either - not a licensing concern like the legacy formats, just not asked
     for yet.
-- **`db.py`** — Postgres via `asyncpg`.
-  - `validate_identifier(name)` — the actual SQL-injection guard. asyncpg can parameterize query
-    *values* but not table/column *identifiers*, so every identifier is checked against
-    `^[A-Za-z_][A-Za-z0-9_]*$` before it's ever interpolated into a query string.
-  - `discover_text_columns(conn, table)` — if the caller doesn't specify columns, queries
-    `information_schema.columns` for `text`/`character varying`/`character` columns.
-  - `fetch_rows` / `scan_rows` — deliberately split: `fetch_rows` does the I/O (asyncpg), `scan_rows` is
-    a pure function over plain dicts (`row.get(column)` → `detect_all(str(value))`), so the actual
-    matching logic is unit-testable without a live database.
-  - `scan_table` glues the two together and is what callers use.
+- **`db.py`, `mysql_db.py`, `mssql_db.py`, `oracle_db.py`, `mongo_db.py`, `db_dispatch.py`** — five
+  database engines behind one dispatcher, chosen by the DSN's scheme.
+  - `validate_identifier(name)` (in `db.py`, reused by every engine module) — the actual SQL-injection
+    guard. No driver here can parameterize table/column *identifiers* (only query *values*), so every
+    identifier is checked against `^[A-Za-z_][A-Za-z0-9_]*$` before it's ever interpolated into a query
+    string.
+  - Each engine module (`db.py` = Postgres/`asyncpg`, `mysql_db.py` = MySQL & MariaDB/`aiomysql`,
+    `mssql_db.py` = SQL Server/`pytds`, `oracle_db.py` = Oracle/`oracledb` thin mode, `mongo_db.py` =
+    MongoDB/`motor`) exposes the same three functions: `discover_text_columns` (or
+    `discover_text_fields` for MongoDB, which is schemaless — sampling documents for string-valued
+    fields instead of querying a catalog), `fetch_rows`, and `scan_table`. `fetch_rows` does the I/O,
+    `scan_rows` (in `db.py`, shared by every engine) is a pure function over plain dicts
+    (`row.get(column)` → `detect_all(str(value))`) — MongoDB documents are already `Mapping[str, Any]`,
+    so it needs no translation at all to reuse the same function every SQL engine does.
+  - `mssql_db.py` is the one synchronous module here — `pytds` is a pure-Python, MIT-licensed TDS
+    implementation (chosen specifically to avoid needing Microsoft's proprietary ODBC driver, with its
+    own separate EULA, baked into the api image); `db_dispatch.py` runs it via `asyncio.to_thread`.
+    `oracle_db.py` uses `oracledb`'s thin mode (the default — no `init_oracle_client()` call anywhere in
+    this codebase), which needs no Oracle Instant Client install either.
+  - **Oracle case-folding**: Oracle uppercases every *unquoted* identifier (both at `CREATE TABLE` time
+    and in a query), unlike Postgres/MySQL/MSSQL, which lowercase or preserve case. `oracle_db.py`
+    deliberately never double-quotes a table/column reference (so Oracle's own folding applies, matching
+    how the table was actually created) and uppercases any caller-supplied `columns` before using them
+    as both the query's column list and the dict keys `scan_rows` looks values up by - getting either of
+    these wrong silently drops every match instead of erroring, since a mismatched-case identifier is a
+    different, simply-nonexistent-here result set to Oracle, not an error the way a truly unknown column
+    would be.
+  - `db_dispatch.py`'s `engine_for_dsn(dsn)` maps a DSN's scheme (`postgresql://`/`postgres://`,
+    `mysql://`/`mariadb://`, `mssql://`/`sqlserver://`, `oracle://`/`oracledb://`,
+    `mongodb://`/`mongodb+srv://`) to the right module; `scan_database(...)` is what `api/main.py` and
+    `api/tasks.py` actually call — it opens a connection, scans, and always closes the connection
+    afterward, for whichever of the five engines the DSN names. A connection failure raises
+    `DatabaseConnectionError` (kept generic and DSN-safe by every caller, since a raw driver exception can
+    echo the connection string, which carries credentials); a scan-phase failure (bad query, permissions)
+    propagates with full detail, since that's caller input worth surfacing, not a credential leak risk.
 - **`s3.py`** — any S3-compatible object store (AWS S3, MinIO, DigitalOcean Spaces, ...) via `boto3`.
   - `fetch_object_text(bucket, key, ...)` — `head_object` first to check size (20MB cap, rejected before
     downloading), then `get_object` and decode via `file_connector.extract_text` (so every supported
@@ -475,7 +501,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /scan` | `{"text": str}` | Runs `detect_all` directly on the given text. Sync only — see [Sync vs async](#sync-vs-async) |
 | `POST /scan/file` | multipart file upload | `file_connector.extract_text` → `detect_all`; 400 on unsupported type |
 | `POST /scan/file/async` | multipart file upload | Same, but enqueues `scan_file_task`, records the submission (see [Job tracking](#job-tracking-apijobspy)), and returns `{"job_id"}`; rejects files over 10MB before enqueueing |
-| `POST /scan/db` | `{"dsn", "table", "columns"?, "limit"?}` | Validates identifiers → connects via asyncpg → `db_connector.scan_table` → 400 on connection/scan failure |
+| `POST /scan/db` | `{"dsn", "table", "columns"?, "limit"?}` | Validates identifiers → `db_dispatch.scan_database` picks the engine from the DSN's scheme (Postgres/MySQL/MariaDB/SQL Server/Oracle/MongoDB) → 400 on unsupported scheme/connection/scan failure |
 | `POST /scan/db/async` | same as `/scan/db` | Validates identifiers synchronously (fast 400 on bad input), then enqueues `scan_db_task` and records the submission |
 | `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task`, records the submission, and returns `{"job_id"}` |
@@ -498,13 +524,15 @@ and `job_id` are **the same value** — `api/tasks.py`'s tasks are declared with
 `self.request.id` as the scan id, so `GET /jobs/{job_id}` and `GET /scans/{scan_id}` (once written) refer
 to the identical record.
 
-`POST /scan/db` error handling is deliberately asymmetric: a **connection failure** returns a generic
-"could not connect" message (asyncpg's own exception text isn't forwarded, since the DSN embeds
-credentials and shouldn't leak into an API response), but a **post-connection scan failure** (e.g. table
-doesn't exist) echoes the driver's message, since schema errors don't carry credentials and the detail is
-genuinely useful for debugging a typo'd table/column name. `POST /scan/s3` errors are never scrubbed this
-way, since boto3 exceptions don't carry the caller's credentials in the first place (those never left the
-server).
+`POST /scan/db` error handling is deliberately asymmetric: a **connection failure**, across all five
+engines, returns a generic "could not connect" message (`db_dispatch.DatabaseConnectionError` - no
+underlying driver's exception text is forwarded, since the DSN embeds credentials and shouldn't leak into
+an API response), but a **post-connection scan failure** (e.g. table doesn't exist) echoes the driver's
+message, since schema errors don't carry credentials and the detail is genuinely useful for debugging a
+typo'd table/column name. A DSN whose scheme doesn't match any supported engine is its own distinct 400
+(`db_dispatch.UnsupportedDatabaseScheme`), listing the schemes it does accept. `POST /scan/s3` errors are
+never scrubbed this way, since boto3 exceptions don't carry the caller's credentials in the first place
+(those never left the server).
 
 ## Custom patterns (`engine/detectors/custom.py`)
 
@@ -719,7 +747,7 @@ caller-supplied text, effectively instant, and a queue would only add latency.
   endpoint's logic exactly (`scan_s3_prefix_task` has no sync endpoint to mirror — it's async-only, since
   scanning N objects is exactly the kind of work the queue exists for), but return a plain
   JSON-serializable `dict` instead of a Pydantic model (Celery results must be JSON-safe). `scan_db_task`
-  bridges the async `asyncpg` connector into Celery's sync task context via `_run_coro(...)` (see
+  bridges the async `db_dispatch.scan_database` connector into Celery's sync task context via `_run_coro(...)` (see
   [Connection pooling](#connection-pooling-apidbpy) below — this used to be a bare `asyncio.run(...)`).
 - **Prefix scans cap at N objects, they don't paginate for the caller.** `max_objects` (default 500, cap
   5000) bounds a single job's worst case instead of a continuation-token API — a prefix bigger than the

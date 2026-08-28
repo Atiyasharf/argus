@@ -242,6 +242,11 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
               className={inputClass}
             />
           </Field>
+          <p className="text-xs text-[var(--ink-faint)]">
+            Supports PostgreSQL, MySQL/MariaDB, SQL Server, Oracle, and MongoDB — use the matching scheme
+            (<code>postgresql://</code>, <code>mysql://</code>, <code>mssql://</code>, <code>oracle://</code>,
+            <code>mongodb://</code>).
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="Table">
               <input value={table} onChange={(e) => setTable(e.target.value)} placeholder="customers" className={inputClass} />

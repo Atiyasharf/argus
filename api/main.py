@@ -4,7 +4,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import asyncpg
 from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -19,6 +18,7 @@ from api.integrations import InvalidIntegration
 from api.schedules import InvalidSchedule
 from api.tasks import celery_app, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
 from engine.connectors import db as db_connector
+from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
@@ -504,20 +504,17 @@ async def scan_db(request: DbScanRequest, policy: str = "default") -> DbScanResp
     custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
 
     try:
-        conn = await asyncpg.connect(request.dsn)
-    except Exception:
-        # Deliberately generic: asyncpg exceptions can echo connection details, and the
+        matches, rows_scanned, columns = await db_dispatch.scan_database(
+            request.dsn, request.table, request.columns, request.limit, custom_defs
+        )
+    except db_dispatch.UnsupportedDatabaseScheme as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except db_dispatch.DatabaseConnectionError:
+        # Deliberately generic: a raw driver exception can echo connection details, and the
         # DSN carries credentials, so we don't forward driver internals to the caller.
         raise HTTPException(status_code=400, detail="Could not connect to the database with the given DSN.")
-
-    try:
-        matches, rows_scanned, columns = await db_connector.scan_table(
-            conn, request.table, request.columns, request.limit, custom_defs
-        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Scan failed: {exc}") from exc
-    finally:
-        await conn.close()
 
     tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
     match_dicts = _match_dicts(matches, tiers, extra=lambda m: {"column": m.metadata["column"], "row": m.metadata["row"]})
