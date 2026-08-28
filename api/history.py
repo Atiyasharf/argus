@@ -190,6 +190,113 @@ async def count_matches_by_classification() -> Dict[str, int]:
         return counts
 
 
+# "Where does sensitive data actually live" - one row per distinct source
+# (a file, a database table, an S3 object), not one row per *scan* the way
+# list_scans is. A single-source scan (file / db-one-table / s3-one-object)
+# already carries its own identity in `source`; a multi-source scan
+# (db_discover / s3_prefix) doesn't - each of ITS tables/objects only shows
+# up as a `table`/`key` field on the individual matches inside it (see
+# db_dispatch.discover_and_scan_database's per-match tagging), so those get
+# unnested via jsonb_array_elements the same way count_matches_by_
+# classification already does, one branch per (scan_type, source shape)
+# combined with UNION ALL.
+#
+# `db` and `db_discover` share the same "db_table" source_kind (a table
+# named "customers" found either way is treated as the same source), and
+# likewise `s3`/`s3_prefix` share "s3_object" - this is a real, accepted
+# limitation, not an oversight: nothing here records which *database server*
+# or DSN a table came from (the DSN is deliberately never persisted - see
+# scan_db_task), so two different databases each happening to have a table
+# named "customers" are indistinguishable and will merge into one row. S3
+# objects don't have this problem (bucket+key is a real global identity).
+#
+# Every branch filters out `public`-tier results - a "map" of where
+# sensitive data lives isn't useful cluttered with entries confirming a
+# source has nothing sensitive in it; showing only sources with an actual
+# above-public finding keeps every row on this page meaningful. This also
+# sidesteps an asymmetry that would otherwise exist: a single-source scan's
+# own `classification` is recorded even at zero matches (so a clean file/
+# table/object would show as "public"), but a clean table/object *within* a
+# db_discover/s3_prefix scan produces no match row at all to unnest - public-
+# tier entries would appear for some clean sources and not others depending
+# on which scan type found them, an inconsistency worse than just excluding
+# public everywhere.
+_DATA_MAP_SQL = """
+WITH sources AS (
+    SELECT 'file' AS source_kind, source->>'filename' AS source_key,
+           classification AS tier, created_at, id AS scan_id
+    FROM scan_history
+    WHERE scan_type = 'file' AND source->>'filename' IS NOT NULL
+        AND classification != 'public'
+
+    UNION ALL
+    SELECT 'db_table', source->>'table', classification, created_at, id
+    FROM scan_history
+    WHERE scan_type = 'db' AND source->>'table' IS NOT NULL
+        AND classification != 'public'
+
+    UNION ALL
+    SELECT 'db_table', elem->>'table', elem->>'sensitivity', created_at, id
+    FROM scan_history, jsonb_array_elements(matches) AS elem
+    WHERE scan_type = 'db_discover' AND elem->>'table' IS NOT NULL
+        AND elem->>'sensitivity' != 'public'
+
+    UNION ALL
+    SELECT 's3_object', (source->>'bucket') || '/' || (source->>'key'), classification, created_at, id
+    FROM scan_history
+    WHERE scan_type = 's3' AND source->>'bucket' IS NOT NULL AND source->>'key' IS NOT NULL
+        AND classification != 'public'
+
+    UNION ALL
+    SELECT 's3_object', (source->>'bucket') || '/' || (elem->>'key'), elem->>'sensitivity', created_at, id
+    FROM scan_history, jsonb_array_elements(matches) AS elem
+    WHERE scan_type = 's3_prefix' AND elem->>'key' IS NOT NULL
+        AND elem->>'sensitivity' != 'public'
+),
+ranked AS (
+    SELECT *,
+        CASE tier
+            WHEN 'restricted' THEN 4
+            WHEN 'confidential' THEN 3
+            WHEN 'internal' THEN 2
+            ELSE 1
+        END AS tier_rank
+    FROM sources
+)
+SELECT
+    source_kind,
+    source_key,
+    MAX(tier_rank) AS highest_tier_rank,
+    MAX(created_at) AS last_scanned_at,
+    COUNT(DISTINCT scan_id) AS scan_count,
+    (array_agg(scan_id ORDER BY created_at DESC))[1] AS latest_scan_id
+FROM ranked
+GROUP BY source_kind, source_key
+ORDER BY highest_tier_rank DESC, last_scanned_at DESC
+LIMIT $1
+"""
+
+_TIER_RANK_NAMES = {4: "restricted", 3: "confidential", 2: "internal", 1: "public"}
+
+
+async def data_map(limit: int = 200) -> List[Dict[str, Any]]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await _ensure_schema(conn)
+        rows = await conn.fetch(_DATA_MAP_SQL, limit)
+        return [
+            {
+                "source_kind": row["source_kind"],
+                "source_key": row["source_key"],
+                "classification": _TIER_RANK_NAMES[row["highest_tier_rank"]],
+                "last_scanned_at": row["last_scanned_at"].isoformat(),
+                "scan_count": row["scan_count"],
+                "latest_scan_id": str(row["latest_scan_id"]),
+            }
+            for row in rows
+        ]
+
+
 async def get_scan(scan_id: str) -> Optional[Dict[str, Any]]:
     pool = await get_pool()
     async with pool.acquire() as conn:

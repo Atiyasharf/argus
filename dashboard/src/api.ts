@@ -1,6 +1,7 @@
 import type {
   CustomPattern,
   CustomPolicy,
+  DataMapEntry,
   Integration,
   IntegrationCreated,
   JobStatusResult,
@@ -202,6 +203,10 @@ export function getScan(id: string): Promise<ScanHistoryDetail> {
 // passed 200 rows.
 export function getScanStats(): Promise<ScanStats> {
   return request<ScanStats>('/scans/stats')
+}
+
+export function getDataMap(limit = 200): Promise<DataMapEntry[]> {
+  return request<{ sources: DataMapEntry[] }>(`/data-map?limit=${limit}`).then((body) => body.sources)
 }
 
 export function deleteScan(id: string): Promise<{ deleted: boolean; id: string }> {

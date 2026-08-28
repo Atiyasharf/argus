@@ -9,6 +9,7 @@ import HistoryListPage from './pages/HistoryListPage'
 import HistoryDetailPage from './pages/HistoryDetailPage'
 import CustomPatternsPage from './pages/CustomPatternsPage'
 import ReportsPage from './pages/ReportsPage'
+import DataMapPage from './pages/DataMapPage'
 import SchedulesPage from './pages/SchedulesPage'
 import IntegrationsPage from './pages/IntegrationsPage'
 import CustomPoliciesPage from './pages/CustomPoliciesPage'
@@ -80,6 +81,7 @@ export default function App() {
         <Route path="/scans/:id" element={<HistoryDetailPage />} />
         <Route path="/patterns" element={<CustomPatternsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/data-map" element={<DataMapPage />} />
         <Route path="/schedules" element={<SchedulesPage />} />
         <Route path="/integrations" element={<IntegrationsPage />} />
         <Route path="/policies" element={<CustomPoliciesPage />} />
