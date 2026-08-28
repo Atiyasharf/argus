@@ -4,10 +4,11 @@ import { ApiError, createFileSchedule, createSchedule, deleteSchedule, listSched
 import type { ScheduledScan, ScheduleScanType } from '../types'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-const SCHEDULABLE_TYPES: ScheduleScanType[] = ['s3', 's3_prefix', 'db', 'file']
+const SCHEDULABLE_TYPES: ScheduleScanType[] = ['s3', 's3_prefix', 'db', 'db_discover', 'file']
 
 const TYPE_LABELS: Record<ScheduleScanType, string> = {
   db: 'Database',
+  db_discover: 'Discover DB',
   s3: 'S3',
   s3_prefix: 'S3 Prefix',
   file: 'File',
@@ -45,6 +46,7 @@ function summarizeSource(s: ScheduledScan): string {
   if (s.scan_type === 's3') return `s3://${c.bucket}/${c.key}`
   if (s.scan_type === 's3_prefix') return `s3://${c.bucket}/${c.prefix ?? ''}*`
   if (s.scan_type === 'db') return String(c.table ?? '—')
+  if (s.scan_type === 'db_discover') return `whole database (up to ${c.max_tables ?? '?'} tables)`
   if (s.scan_type === 'file') return s.filename ?? '—'
   return '—'
 }
@@ -65,6 +67,7 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
   const [table, setTable] = useState('')
   const [columns, setColumns] = useState('')
   const [limit, setLimit] = useState('')
+  const [maxTables, setMaxTables] = useState('')
 
   const [file, setFile] = useState<File | null>(null)
 
@@ -81,7 +84,9 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
         ? bucket.trim().length > 0
         : scanType === 'db'
           ? dsn.trim().length > 0 && table.trim().length > 0
-          : file !== null)
+          : scanType === 'db_discover'
+            ? dsn.trim().length > 0
+            : file !== null)
 
   function resetFields() {
     setBucket('')
@@ -92,6 +97,7 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
     setTable('')
     setColumns('')
     setLimit('')
+    setMaxTables('')
     setFile(null)
   }
 
@@ -120,6 +126,7 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
           table: table.trim() || undefined,
           columns: parsedColumns,
           limit: limit.trim() ? Number(limit) : undefined,
+          maxTables: maxTables.trim() ? Number(maxTables) : undefined,
         })
       }
       resetFields()
@@ -255,6 +262,50 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
               <input value={columns} onChange={(e) => setColumns(e.target.value)} placeholder="notes, address" className={inputClass} />
             </Field>
             <Field label="Row limit (optional)">
+              <input
+                type="number"
+                min={1}
+                value={limit}
+                onChange={(e) => setLimit(e.target.value)}
+                placeholder="1000"
+                className={inputClass}
+              />
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {scanType === 'db_discover' && (
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-[var(--ink-faint)]">
+            Unlike a Database schedule, no table is needed — every table (or MongoDB collection) is
+            re-discovered from the database's own catalog each time this fires, so newly added tables are
+            picked up automatically. This connection string is <strong>encrypted and stored</strong> the same
+            way a Database schedule's is — the server needs SCHEDULE_ENCRYPTION_KEY configured.
+          </p>
+          <Field label="Connection string (DSN)">
+            <input
+              type="password"
+              autoComplete="off"
+              value={dsn}
+              onChange={(e) => setDsn(e.target.value)}
+              placeholder="postgresql://user:password@host:5432/dbname"
+              className={inputClass}
+            />
+          </Field>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Max tables (optional, cap 1000)">
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={maxTables}
+                onChange={(e) => setMaxTables(e.target.value)}
+                placeholder="100"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Row limit per table (optional)">
               <input
                 type="number"
                 min={1}

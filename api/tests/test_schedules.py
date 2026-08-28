@@ -8,6 +8,7 @@ from api.db import get_pool
 from api.schedules import InvalidSchedule
 from api.tests.test_jobs import requires_db
 from api.tests.test_jobs_endpoint import requires_redis
+from api.tests.test_scan_db import TEST_DSN
 
 
 def _run(coro):
@@ -169,6 +170,39 @@ def test_create_db_schedule_encrypts_dsn_and_never_returns_it(monkeypatch):
 
 
 @requires_db
+def test_create_db_discover_schedule_needs_no_table(monkeypatch):
+    # Unlike "db", a "db_discover" schedule never names a table up front -
+    # every table comes from the database's own catalog at firing time.
+    monkeypatch.setattr(config, "SCHEDULE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    async def _test():
+        dsn = "postgresql://u:p@host/db"
+        created = await schedules.create_schedule(
+            "db_discover", "default", 60, {"max_tables": 50, "limit": 500}, dsn=dsn
+        )
+        try:
+            assert created["scan_type"] == "db_discover"
+            assert created["config"] == {"max_tables": 50, "limit": 500}
+            assert "dsn_encrypted" not in created
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_test())
+
+
+@requires_db
+def test_create_db_discover_schedule_requires_dsn():
+    async def _test():
+        try:
+            await schedules.create_schedule("db_discover", "default", 60, {})
+            assert False, "expected InvalidSchedule"
+        except InvalidSchedule as exc:
+            assert "connection string" in str(exc)
+
+    _run(_test())
+
+
+@requires_db
 def test_interval_minutes_floor_is_enforced():
     async def _test():
         try:
@@ -274,6 +308,33 @@ def test_poll_scheduled_scans_enqueues_a_job_for_a_due_schedule():
             assert job_row is not None
             assert job_row["scan_type"] == "s3"
             assert job_row["source"] == {"bucket": "argus-test", "key": "does-not-exist.txt"}
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_test())
+
+
+@requires_db
+@requires_redis
+def test_poll_scheduled_scans_enqueues_a_db_discover_job(monkeypatch):
+    monkeypatch.setattr(config, "SCHEDULE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    async def _test():
+        created = await schedules.create_schedule(
+            "db_discover", "default", 5, {"max_tables": 50, "limit": 500}, dsn=TEST_DSN
+        )
+        try:
+            await _force_due(created["id"])
+            await tasks._poll_scheduled_scans()
+
+            refreshed = await schedules.get_schedule(created["id"])
+            assert refreshed["last_run_status"] == "enqueued"
+            assert refreshed["last_job_id"] is not None
+
+            job_row = await jobs.get_job(refreshed["last_job_id"])
+            assert job_row is not None
+            assert job_row["scan_type"] == "db_discover"
+            assert job_row["source"] == {"max_tables": 50}
         finally:
             await schedules.delete_schedule(created["id"])
 

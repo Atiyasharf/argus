@@ -386,6 +386,12 @@ async def _fire_schedule(row: Dict[str, Any]) -> None:
             limit = config.get("limit", 1000)
             task = scan_db_task.delay(dsn, config["table"], columns, limit, policy)
             source = {"table": config["table"], "columns": columns}
+        elif scan_type == "db_discover":
+            dsn = crypto.decrypt_dsn(row["dsn_encrypted"])
+            max_tables = config.get("max_tables", 100)
+            limit = config.get("limit", 1000)
+            task = scan_db_discover_task.delay(dsn, max_tables, limit, policy)
+            source = {"max_tables": max_tables}
         elif scan_type == "file":
             content_b64 = base64.b64encode(row["file_content"]).decode("ascii")
             task = scan_file_task.delay(row["filename"] or "", content_b64, policy)

@@ -947,11 +947,16 @@ timer.
   the blob columns, since it isn't secret and the dashboard needs it to show which file a `file`-type
   schedule rescans. Only `schedules.claim_schedule` (called exclusively by the firing logic above) ever
   selects the secret/blob columns, via `RETURNING *`.
-- **`POST /schedules` (JSON, `db`/`s3`/`s3_prefix`) and `POST /schedules/file` (multipart) are two
-  endpoints, not one Form-based one**, deliberately mirroring the existing split between `/scan/db`-style
+- **`POST /schedules` (JSON, `db`/`db_discover`/`s3`/`s3_prefix`) and `POST /schedules/file` (multipart) are
+  two endpoints, not one Form-based one**, deliberately mirroring the existing split between `/scan/db`-style
   JSON-body endpoints and `/scan/file`-style `UploadFile` endpoints elsewhere in `api/main.py` — this keeps
   Pydantic's validation/type-coercion (e.g. `columns: Optional[List[str]]`, `limit: int = Field(gt=0)`)
   instead of hand-parsing `Form()` strings just to accommodate the one type that needs a file upload.
+- **`db_discover` schedules encrypt/store the DSN exactly like `db` schedules do, but need no `table`** — the
+  whole point is that every table comes from the database's own catalog *at firing time*, via the same
+  `db_dispatch.discover_and_scan_database` a manual `POST /scan/db/discover/async` call uses, so a table
+  added to the source database after the schedule was created is picked up automatically on the next fire,
+  with no need to edit or recreate the schedule.
 - **`interval_minutes` has a server-side floor of 5** — mainly a guard against a typo (e.g. seconds
   entered where minutes were meant) hammering a source unintentionally; nothing could fire more often than
   the 60s poll interval anyway. `PATCH /schedules/{id}` only accepts `enabled`/`interval_minutes` —
