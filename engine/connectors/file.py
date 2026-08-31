@@ -126,7 +126,11 @@ def _rejoin_wrapped_digit_runs(text: str) -> str:
 # rare in practice. Image formats other than .png (e.g. .jpg) aren't wired
 # up yet either - not a licensing concern like the legacy formats, just not
 # asked for yet; adding one is a single line once it is.
-SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset({".txt", ".csv", ".xlsx", ".docx", ".pdf", ".png"})
+#
+# .md needs no dedicated extractor - Markdown's syntax (#, **, [text](url),
+# ...) is plain text, not a binary container the way .xlsx/.docx/.pdf are, so
+# it falls through to the same UTF-8 decode .txt/.csv already use below.
+SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset({".txt", ".csv", ".md", ".xlsx", ".docx", ".pdf", ".png"})
 
 
 def _extract_xlsx_text(filename: str, content: bytes) -> str:
@@ -254,7 +258,7 @@ _EXTRACTORS = {
 def extract_text(filename: str, content: bytes) -> str:
     """Decode an uploaded file's bytes to text for scanning.
 
-    Plain-text formats (.txt/.csv) are decoded directly; .xlsx/.docx/.pdf/
+    Plain-text formats (.txt/.csv/.md) are decoded directly; .xlsx/.docx/.pdf/
     .png each have dedicated extraction (see the functions above). Other
     binary formats (legacy .doc/.xls, non-PNG images) still aren't
     supported - see the SUPPORTED_EXTENSIONS comment for why.
