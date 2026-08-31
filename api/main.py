@@ -11,12 +11,20 @@ from pydantic import BaseModel, Field
 
 from api import backup, custom_patterns, custom_policies, history, integrations, jobs, schedules
 from api.auth import require_api_key, require_role
-from api.config import S3_ENDPOINT_URL, S3_REGION_NAME
+from api.config import LOCAL_SCAN_ROOT, S3_ENDPOINT_URL, S3_REGION_NAME
 from api.custom_patterns import InvalidCustomPattern
 from api.custom_policies import InvalidCustomPolicy
 from api.integrations import InvalidIntegration
 from api.schedules import InvalidSchedule
-from api.tasks import celery_app, scan_db_discover_task, scan_db_task, scan_file_task, scan_s3_prefix_task, scan_s3_task
+from api.tasks import (
+    celery_app,
+    scan_db_discover_task,
+    scan_db_task,
+    scan_file_task,
+    scan_folder_task,
+    scan_s3_prefix_task,
+    scan_s3_task,
+)
 from engine.connectors import db as db_connector
 from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
@@ -92,6 +100,14 @@ class DbDiscoverScanRequest(BaseModel):
     dsn: str
     max_tables: int = Field(default=100, gt=0, le=1000)
     limit: int = Field(default=1000, gt=0, le=10000)
+
+
+class FolderScanRequest(BaseModel):
+    # Relative to LOCAL_SCAN_ROOT (api/config.py) - never an absolute path,
+    # even if one is given (see folder.resolve_scan_path). "" (default) means
+    # the whole configured root.
+    path: str = ""
+    max_files: int = Field(default=500, gt=0, le=5000)
 
 
 class DbMatchResponse(MatchResponse):
@@ -223,7 +239,7 @@ class CustomPatternListResponse(BaseModel):
 
 
 class ScheduleCreateRequest(BaseModel):
-    scan_type: str  # 'db' | 'db_discover' | 's3' | 's3_prefix' - file schedules use POST /schedules/file instead
+    scan_type: str  # 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder' - file schedules use POST /schedules/file instead
     policy: str = "default"
     interval_minutes: int = Field(default=60, ge=5)
     # s3 / s3_prefix
@@ -239,6 +255,9 @@ class ScheduleCreateRequest(BaseModel):
     limit: Optional[int] = Field(default=None, gt=0, le=10000)
     # db_discover only
     max_tables: Optional[int] = Field(default=None, gt=0, le=1000)
+    # folder only - relative to LOCAL_SCAN_ROOT, same as POST /scan/folder/async
+    path: Optional[str] = None
+    max_files: Optional[int] = Field(default=None, gt=0, le=5000)
 
 
 class ScheduleUpdateRequest(BaseModel):
@@ -509,6 +528,24 @@ async def scan_s3_prefix_async(request: S3PrefixScanRequest, policy: str = "defa
         policy,
         source={"bucket": request.bucket, "prefix": request.prefix, "max_objects": request.max_objects},
     )
+    return JobResponse(job_id=task.id)
+
+
+@app.post("/scan/folder/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
+async def scan_folder_async(request: FolderScanRequest, policy: str = "default") -> JobResponse:
+    # Async only, same reasoning as /scan/s3/prefix/async - scanning an
+    # unknown number of files is exactly the kind of work the queue exists
+    # for. Disabled unless LOCAL_SCAN_ROOT is configured (see api/config.py) -
+    # checked here, before enqueueing, so a misconfigured deployment gets an
+    # immediate clear 400 instead of a job that fails asynchronously.
+    if not LOCAL_SCAN_ROOT:
+        raise HTTPException(
+            status_code=400,
+            detail="Local folder scanning is disabled - the server has no LOCAL_SCAN_ROOT configured.",
+        )
+    await _resolve_policy(policy)
+    task = scan_folder_task.delay(request.path, request.max_files, policy)
+    await jobs.record_job(task.id, "folder", policy, source={"path": request.path, "max_files": request.max_files})
     return JobResponse(job_id=task.id)
 
 
@@ -807,12 +844,12 @@ async def delete_custom_pattern(pattern_id: str) -> dict:
 
 @app.post("/schedules", response_model=ScheduleResponse, dependencies=[Depends(require_api_key)])
 async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
-    if request.scan_type not in ("db", "db_discover", "s3", "s3_prefix"):
+    if request.scan_type not in ("db", "db_discover", "s3", "s3_prefix", "folder"):
         raise HTTPException(
             status_code=400,
             detail=(
-                "scan_type must be 'db', 'db_discover', 's3', or 's3_prefix' here - use POST /schedules/file "
-                "for file schedules"
+                "scan_type must be 'db', 'db_discover', 's3', 's3_prefix', or 'folder' here - use "
+                "POST /schedules/file for file schedules"
             ),
         )
 
@@ -829,12 +866,19 @@ async def create_schedule(request: ScheduleCreateRequest) -> ScheduleResponse:
         config = {"max_tables": request.max_tables or 100, "limit": request.limit or 1000}
     elif request.scan_type == "s3":
         config = {"bucket": request.bucket, "key": request.key}
-    else:  # s3_prefix
+    elif request.scan_type == "s3_prefix":
         config = {
             "bucket": request.bucket,
             "prefix": request.prefix or "",
             "max_objects": request.max_objects or 500,
         }
+    else:  # folder
+        if not LOCAL_SCAN_ROOT:
+            raise HTTPException(
+                status_code=400,
+                detail="Local folder scanning is disabled - the server has no LOCAL_SCAN_ROOT configured.",
+            )
+        config = {"path": request.path or "", "max_files": request.max_files or 500}
 
     try:
         row = await schedules.create_schedule(

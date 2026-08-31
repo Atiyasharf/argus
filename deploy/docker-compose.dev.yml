@@ -16,6 +16,13 @@ services:
       #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
       #   Must match the `worker` service's value below. Unset = db schedules
       #   are rejected with a clear error; s3/s3_prefix/file schedules still work.
+      # LOCAL_SCAN_ROOT: /data/scan-root   # uncomment + set to enable local-
+      #   folder scanning (POST /scan/folder/async and 'folder'-type
+      #   schedules - see engine/connectors/folder.py). Must match the value
+      #   the `volumes:` mount below targets, and the `worker` service's own
+      #   copy of both. Unset = folder scanning is rejected with a clear
+      #   error - the safe default, since (unlike DB/S3, which need a real
+      #   credential to reach anything) a bare path has no such gate.
       # Internal (container-to-container) URL of Keycloak, used to fetch its
       # JWKS for verifying tokens (see api/auth.py). Not the same as the
       # browser-facing http://localhost:8080 the dashboard redirects to.
@@ -38,6 +45,9 @@ services:
       - ../engine:/app/engine
       - ../api:/app/api
       - ../policies:/app/policies
+      # - /path/on/your/host:/data/scan-root:ro   # uncomment alongside
+      #   LOCAL_SCAN_ROOT above - :ro since the api/worker containers only
+      #   ever need to read from here, never write.
 
   worker:
     build:
@@ -50,6 +60,10 @@ services:
       # SCHEDULE_ENCRYPTION_KEY: change-me   # must match the `api` service's
       #   value above - this is the process that decrypts a scheduled db
       #   scan's DSN when firing it (see api/tasks.py's poll_scheduled_scans).
+      # LOCAL_SCAN_ROOT: /data/scan-root   # must match the `api` service's
+      #   value and volume mount above - this is the process that actually
+      #   reads the folder for both one-off folder scans and firing a
+      #   'folder'-type schedule.
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_ISSUER_URL: http://localhost:8080
       KEYCLOAK_REALM: argus
@@ -65,6 +79,7 @@ services:
       - ../engine:/app/engine
       - ../api:/app/api
       - ../policies:/app/policies
+      # - /path/on/your/host:/data/scan-root:ro   # must match the `api` service's mount above
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.0

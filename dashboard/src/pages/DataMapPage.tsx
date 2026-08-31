@@ -9,12 +9,13 @@ const TIERS: Sensitivity[] = ['restricted', 'confidential', 'internal', 'public'
 
 type KindFilter = DataMapEntry['source_kind'] | 'all'
 
-const KIND_FILTERS: KindFilter[] = ['all', 'db_table', 's3_object', 'file']
+const KIND_FILTERS: KindFilter[] = ['all', 'db_table', 's3_object', 'file', 'folder_file']
 
 const KIND_LABELS: Record<DataMapEntry['source_kind'], string> = {
   db_table: 'Table',
   s3_object: 'S3 Object',
   file: 'File',
+  folder_file: 'Folder File',
 }
 
 export default function DataMapPage() {

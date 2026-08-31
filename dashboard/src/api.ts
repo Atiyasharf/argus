@@ -172,6 +172,14 @@ export function submitDbDiscoverScan(
   })
 }
 
+export function submitFolderScan(path: string, maxFiles: number | undefined, policy: string): Promise<JobRef> {
+  return request<JobRef>(`/scan/folder/async?policy=${encodeURIComponent(policy)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, max_files: maxFiles }),
+  })
+}
+
 export function getJob(jobId: string): Promise<JobStatusResult> {
   return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
 }
@@ -245,7 +253,7 @@ export function listSchedules(): Promise<ScheduledScan[]> {
 }
 
 export function createSchedule(params: {
-  scanType: 'db' | 'db_discover' | 's3' | 's3_prefix'
+  scanType: 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder'
   policy: string
   intervalMinutes: number
   bucket?: string
@@ -257,6 +265,8 @@ export function createSchedule(params: {
   columns?: string[]
   limit?: number
   maxTables?: number
+  path?: string
+  maxFiles?: number
 }): Promise<ScheduledScan> {
   return request<ScheduledScan>('/schedules', {
     method: 'POST',
@@ -274,6 +284,8 @@ export function createSchedule(params: {
       columns: params.columns && params.columns.length > 0 ? params.columns : undefined,
       limit: params.limit,
       max_tables: params.maxTables,
+      path: params.path,
+      max_files: params.maxFiles,
     }),
   })
 }

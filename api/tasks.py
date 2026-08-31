@@ -5,10 +5,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from celery import Celery
 
 from api import crypto, custom_patterns, custom_policies, history, jobs, schedules
-from api.config import REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
+from api.config import LOCAL_SCAN_ROOT, REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
 from engine.connectors import db as db_connector
 from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
+from engine.connectors import folder as folder_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
 from engine.detectors.base import Match
@@ -347,6 +348,61 @@ def scan_s3_prefix_task(
     }
 
 
+@celery_app.task(name="argus.scan_folder", bind=True)
+def scan_folder_task(self, path: str, max_files: int, policy: str = "default") -> Dict[str, Any]:
+    scan_id = self.request.id
+    if not LOCAL_SCAN_ROOT:
+        return {"scan_id": scan_id, "error": "Local folder scanning is disabled - the server has no LOCAL_SCAN_ROOT configured."}
+
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
+    try:
+        result = folder_connector.scan_folder(LOCAL_SCAN_ROOT, path, max_files=max_files, custom_patterns=custom_defs)
+    except (ValueError, folder_connector.PathEscapesRoot) as exc:
+        return {"scan_id": scan_id, "error": str(exc)}
+
+    matches = result["matches"]
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
+    match_dicts = [
+        {
+            "type": match.detector,
+            "text": match.text,
+            "start": match.start,
+            "end": match.end,
+            "confidence": match.confidence.value,
+            "sensitivity": tier.value,
+            "path": match.metadata["path"],
+        }
+        for match, tier in zip(matches, tiers)
+    ]
+    _run_coro(
+        history.record_scan(
+            scan_id,
+            "folder",
+            "async",
+            policy,
+            overall.value,
+            match_dicts,
+            source={
+                "path": path,
+                "scanned_paths": result["scanned_paths"],
+                "skipped": result["skipped"],
+                "truncated": result["truncated"],
+            },
+        )
+    )
+    return {
+        "scan_id": scan_id,
+        "path": path,
+        "policy": policy,
+        "classification": overall.value,
+        "scanned_paths": result["scanned_paths"],
+        "skipped": result["skipped"],
+        "truncated": result["truncated"],
+        "matches": match_dicts,
+    }
+
+
 @celery_app.task(name="argus.poll_scheduled_scans")
 def poll_scheduled_scans_task() -> None:
     _run_coro(_poll_scheduled_scans())
@@ -396,6 +452,11 @@ async def _fire_schedule(row: Dict[str, Any]) -> None:
             content_b64 = base64.b64encode(row["file_content"]).decode("ascii")
             task = scan_file_task.delay(row["filename"] or "", content_b64, policy)
             source = {"filename": row["filename"] or ""}
+        elif scan_type == "folder":
+            path = config.get("path", "")
+            max_files = config.get("max_files", 500)
+            task = scan_folder_task.delay(path, max_files, policy)
+            source = {"path": path, "max_files": max_files}
         else:
             raise ValueError(f"Unknown scheduled scan_type {scan_type!r}")
     except Exception as exc:

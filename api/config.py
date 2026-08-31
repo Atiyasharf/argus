@@ -53,3 +53,19 @@ KEYCLOAK_CLIENT_ID = os.environ.get("KEYCLOAK_CLIENT_ID", "argus-dashboard")
 # every real token. Defaults to KEYCLOAK_URL, correct only when both happen
 # to be the same address (e.g. running the test suite from the host).
 KEYCLOAK_ISSUER_URL = os.environ.get("KEYCLOAK_ISSUER_URL", KEYCLOAK_URL)
+
+# The one directory a "scan a local folder" request is allowed to read from,
+# server-side - unset by default, which disables local-folder scanning
+# entirely (see engine/connectors/folder.py). This is a materially different
+# risk than the DB/S3 connectors: those need a real, separately-supplied
+# credential (a DSN, AWS creds) to reach anything at all, so an operator
+# already controls the blast radius by what credentials they hand out. A bare
+# filesystem path has no such gate - without a configured root, any caller
+# with API access could otherwise ask the server to read arbitrary paths it
+# can see (its own env files, other containers' mounted secrets, ...). Set
+# this to a directory explicitly bind-mounted into the api/worker containers
+# (see deploy/docker-compose.dev.yml's commented-out example) - every
+# request's `path` is resolved and checked to still be under this root
+# (folder.py's resolve_scan_path) before anything is read, so a request
+# can't escape it via `../..` or a symlink.
+LOCAL_SCAN_ROOT = os.environ.get("LOCAL_SCAN_ROOT")
