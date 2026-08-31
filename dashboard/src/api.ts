@@ -180,6 +180,25 @@ export function submitFolderScan(path: string, maxFiles: number | undefined, pol
   })
 }
 
+// The browser-upload alternative to submitFolderScan - no server-side
+// LOCAL_SCAN_ROOT needed. `files` comes straight from a
+// <input webkitdirectory multiple> selection; each File's own
+// webkitRelativePath (e.g. "myfolder/sub/file.txt") is passed as the
+// multipart filename so the server sees the same relative path the browser
+// showed the user, not just a flat list of basenames.
+export function submitFolderUploadScan(files: File[], maxFiles: number | undefined, policy: string): Promise<JobRef> {
+  const formData = new FormData()
+  for (const file of files) {
+    formData.append('files', file, file.webkitRelativePath || file.name)
+  }
+  const params = new URLSearchParams({ policy })
+  if (maxFiles) params.set('max_files', String(maxFiles))
+  return request<JobRef>(`/scan/folder-upload/async?${params.toString()}`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
 export function getJob(jobId: string): Promise<JobStatusResult> {
   return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
 }

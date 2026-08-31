@@ -463,6 +463,13 @@ themselves.
     Linux-deployed worker or a caller searching by path would expect).
   - `scan_folder(root, subpath, max_files=500)` — mirrors `s3.scan_prefix` exactly, down to the returned
     dict's shape (`skipped` entries use `path` instead of `key`, matches tagged with `metadata["path"]`).
+  - `scan_uploaded_files(files, max_files=500)` — the browser-upload counterpart: `files` is a list of
+    `(relative_path, content)` pairs that already arrived in the request body (a `<input webkitdirectory>`
+    folder selection), not read off `LOCAL_SCAN_ROOT` — so there's no `root`/`subpath` or `PathEscapesRoot`
+    check here, since nothing on the server's own filesystem is ever touched, and the feature needs no
+    `LOCAL_SCAN_ROOT` configuration at all. Same skip-not-abort behavior and return shape as `scan_folder`
+    otherwise; noise entries (`.git`, `node_modules`, ...) are dropped before `max_files` is applied, same
+    as `list_files`'s directory pruning.
 
 ## Policy engine (`engine/policy/`)
 
@@ -536,6 +543,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task`, records the submission, and returns `{"job_id"}` |
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |
 | `POST /scan/folder/async` | `{"path"?, "max_files"?}` (default `""`/500, cap 5000) | **Async only** — 400 unless `LOCAL_SCAN_ROOT` is configured (see `engine/connectors/folder.py`); `path` is relative to it, `""` = the whole root. Enqueues `scan_folder_task` and records the submission; no sync equivalent exists |
+| `POST /scan/folder-upload/async` | multipart file list (`files`) + `?policy=&max_files=` (default 500, cap 5000) | **Async only** — the browser-upload alternative to `/scan/folder/async`: no `LOCAL_SCAN_ROOT` needed, since the caller's own `<input webkitdirectory>` selection sends the files directly. Each part's filename carries its relative path (e.g. `customers/a.txt`, via the browser's own `webkitRelativePath`); total upload capped at 100MB, checked incrementally as parts are read. Enqueues `scan_folder_upload_task` and records the submission; no sync equivalent exists |
 | `GET /jobs` | `?limit=50` (capped at 200) | Every submitted job, newest first, each merged with its live Celery status; see [Job tracking](#job-tracking-apijobspy) |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 | `POST /jobs/{job_id}/retry` | — | Re-enqueues a failed job's original request; `s3`/`s3_prefix` only — see [Job retry](#job-retry) |

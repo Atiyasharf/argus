@@ -161,6 +161,49 @@ def test_scan_folder_task_full_round_trip(monkeypatch, tmp_path):
     asyncio.run(history.delete_scan(result["scan_id"]))
 
 
+def test_scan_folder_upload_async_rejects_empty_upload():
+    response = client.post("/scan/folder-upload/async", files=[])
+    assert response.status_code == 422  # FastAPI's own "files" is required, before our own empty-list check
+
+
+def test_scan_folder_upload_async_enqueues_no_local_scan_root_needed():
+    # Unlike /scan/folder/async, this one needs no LOCAL_SCAN_ROOT at all - the
+    # default (unset) state is exactly what's under test here.
+    response = client.post(
+        "/scan/folder-upload/async",
+        files=[
+            ("files", ("customers/a.txt", b"hello", "text/plain")),
+            ("files", ("customers/b.txt", b"world", "text/plain")),
+        ],
+    )
+    assert response.status_code == 200
+    assert "job_id" in response.json()
+
+
+@requires_db
+def test_scan_folder_upload_task_full_round_trip():
+    # Same .apply()-in-process reasoning as test_scan_folder_task_full_round_trip
+    # above - exercises folder_connector.scan_uploaded_files + history.record_scan
+    # end to end with no broker/worker needed.
+    import base64
+
+    import api.tasks as tasks_module
+
+    files_b64 = [
+        ["customers/a.txt", base64.b64encode(b"Customer CNIC is 42101-1234567-1.").decode("ascii")],
+        ["customers/b.txt", base64.b64encode(b"Nothing sensitive here.").decode("ascii")],
+    ]
+    result = tasks_module.scan_folder_upload_task.apply(args=(files_b64, 500, "default")).get()
+    assert "error" not in result
+    assert set(result["scanned_paths"]) == {"customers/a.txt", "customers/b.txt"}
+    assert result["classification"] == "restricted"
+    cnic_matches = [m for m in result["matches"] if m["type"] == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0]["path"] == "customers/a.txt"
+
+    asyncio.run(history.delete_scan(result["scan_id"]))
+
+
 @requires_worker
 @requires_db
 def test_scan_db_discover_async_round_trip():

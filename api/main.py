@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from celery.result import AsyncResult
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -22,6 +22,7 @@ from api.tasks import (
     scan_db_task,
     scan_file_task,
     scan_folder_task,
+    scan_folder_upload_task,
     scan_s3_prefix_task,
     scan_s3_task,
 )
@@ -39,6 +40,12 @@ app = FastAPI(title="Argus", description="Sensitive data classification engine")
 # so async file scans are capped well below the message-size territory that would
 # bloat Redis - larger files should go through /scan/s3 or a future streaming path.
 MAX_ASYNC_FILE_BYTES = 10 * 1024 * 1024
+
+# Same reasoning as MAX_ASYNC_FILE_BYTES, sized for "a whole folder of files"
+# instead of one - the *total* size across every file in the upload, checked
+# incrementally as each part is read rather than after the fact, so an
+# oversized upload 400s without ever fully buffering in memory.
+MAX_ASYNC_FOLDER_UPLOAD_BYTES = 100 * 1024 * 1024
 
 
 class ScanRequest(BaseModel):
@@ -546,6 +553,37 @@ async def scan_folder_async(request: FolderScanRequest, policy: str = "default")
     await _resolve_policy(policy)
     task = scan_folder_task.delay(request.path, request.max_files, policy)
     await jobs.record_job(task.id, "folder", policy, source={"path": request.path, "max_files": request.max_files})
+    return JobResponse(job_id=task.id)
+
+
+@app.post("/scan/folder-upload/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
+async def scan_folder_upload_async(
+    files: List[UploadFile] = File(...),
+    policy: str = "default",
+    max_files: int = Query(default=500, gt=0, le=5000),
+) -> JobResponse:
+    # The browser-upload alternative to /scan/folder/async - no LOCAL_SCAN_ROOT
+    # needed, since the caller sends the folder's files directly rather than
+    # naming a path the server already has access to. Always async, same
+    # reasoning as every other "unknown number of items" scan.
+    if not files:
+        raise HTTPException(status_code=400, detail="No files were uploaded")
+    await _resolve_policy(policy)
+
+    total_bytes = 0
+    files_b64: List[List[str]] = []
+    for f in files:
+        content = await f.read()
+        total_bytes += len(content)
+        if total_bytes > MAX_ASYNC_FOLDER_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Uploaded folder exceeds the {MAX_ASYNC_FOLDER_UPLOAD_BYTES}-byte total scan limit",
+            )
+        files_b64.append([f.filename or "", base64.b64encode(content).decode("ascii")])
+
+    task = scan_folder_upload_task.delay(files_b64, max_files, policy)
+    await jobs.record_job(task.id, "folder_upload", policy, source={"file_count": len(files)})
     return JobResponse(job_id=task.id)
 
 
