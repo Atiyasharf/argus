@@ -29,7 +29,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
         ▲
         │
  engine/connectors
- (file.py, db.py + mysql_db.py/mssql_db.py/oracle_db.py/mongo_db.py + db_dispatch.py, s3.py —
+ (file.py, db.py + mysql_db.py/mssql_db.py/oracle_db.py/mongo_db.py + db_dispatch.py, s3.py, folder.py —
   turn a source into plain text or row/column values)
 ```
 
@@ -38,7 +38,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
 ```
 engine/
   detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, passport.py, base.py
-  connectors/      file.py, db.py, mysql_db.py, mssql_db.py, oracle_db.py, mongo_db.py, db_dispatch.py, s3.py
+  connectors/      file.py, db.py, mysql_db.py, mssql_db.py, oracle_db.py, mongo_db.py, db_dispatch.py, s3.py, folder.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
@@ -443,6 +443,26 @@ themselves.
     (unsupported type, oversized, unreadable) is **skipped, not fatal** — recorded in a `skipped` list with
     a reason, while the rest of the prefix keeps scanning. Matches are tagged with `metadata["key"]`, same
     pattern as `db.py` tagging `column`/`row`.
+- **`folder.py`** — a directory already accessible to the api/worker containers' own filesystem (mounted in
+  via `LOCAL_SCAN_ROOT`, see `api/config.py` and `deploy/docker-compose.dev.yml`'s commented-out example).
+  A materially different risk than `db.py`/`s3.py`: those need a real, separately-supplied credential (a
+  DSN, AWS creds) to reach anything, so an operator already controls the blast radius by what credentials
+  they hand out — a bare filesystem path has no such gate. `LOCAL_SCAN_ROOT` is unset (folder scanning
+  disabled entirely) by default for this reason.
+  - `resolve_scan_path(root, subpath)` — the one safety boundary every function here goes through.
+    `subpath` is always treated as relative to `root` (a leading slash is stripped, never honored), then
+    resolved (collapsing any `..` and symlinks) and checked to still be *inside* `root` — raises
+    `PathEscapesRoot` otherwise. Every caller-facing error message only ever echoes the caller's own input,
+    never the real resolved path, since the server's filesystem layout isn't the caller's business.
+  - `list_files(root, subpath, max_files=500)` — walks the directory tree, skipping `.git`/`node_modules`/
+    `__pycache__`/`.venv`/`venv` (real file-walking tools all do this; `.git` in particular can hold
+    thousands of small objects that sort alphabetically before most real filenames, silently burning the
+    whole `max_files` budget on git internals otherwise). Returns `(relative paths, truncated)`, always
+    forward-slash-separated regardless of host OS (`Path.as_posix()`, not `str()` — a real bug caught in
+    testing: on Windows, `str()` produces backslash-separated paths that then don't match what a
+    Linux-deployed worker or a caller searching by path would expect).
+  - `scan_folder(root, subpath, max_files=500)` — mirrors `s3.scan_prefix` exactly, down to the returned
+    dict's shape (`skipped` entries use `path` instead of `key`, matches tagged with `metadata["path"]`).
 
 ## Policy engine (`engine/policy/`)
 
@@ -515,6 +535,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /scan/s3` | `{"bucket", "key"}` | `s3_connector.fetch_object_text` → `detect_all`; 400 on missing object/oversized/unsupported type |
 | `POST /scan/s3/async` | same as `/scan/s3` | Enqueues `scan_s3_task`, records the submission, and returns `{"job_id"}` |
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |
+| `POST /scan/folder/async` | `{"path"?, "max_files"?}` (default `""`/500, cap 5000) | **Async only** — 400 unless `LOCAL_SCAN_ROOT` is configured (see `engine/connectors/folder.py`); `path` is relative to it, `""` = the whole root. Enqueues `scan_folder_task` and records the submission; no sync equivalent exists |
 | `GET /jobs` | `?limit=50` (capped at 200) | Every submitted job, newest first, each merged with its live Celery status; see [Job tracking](#job-tracking-apijobspy) |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 | `POST /jobs/{job_id}/retry` | — | Re-enqueues a failed job's original request; `s3`/`s3_prefix` only — see [Job retry](#job-retry) |
@@ -948,16 +969,22 @@ timer.
   the blob columns, since it isn't secret and the dashboard needs it to show which file a `file`-type
   schedule rescans. Only `schedules.claim_schedule` (called exclusively by the firing logic above) ever
   selects the secret/blob columns, via `RETURNING *`.
-- **`POST /schedules` (JSON, `db`/`db_discover`/`s3`/`s3_prefix`) and `POST /schedules/file` (multipart) are
-  two endpoints, not one Form-based one**, deliberately mirroring the existing split between `/scan/db`-style
-  JSON-body endpoints and `/scan/file`-style `UploadFile` endpoints elsewhere in `api/main.py` — this keeps
-  Pydantic's validation/type-coercion (e.g. `columns: Optional[List[str]]`, `limit: int = Field(gt=0)`)
-  instead of hand-parsing `Form()` strings just to accommodate the one type that needs a file upload.
+- **`POST /schedules` (JSON, `db`/`db_discover`/`s3`/`s3_prefix`/`folder`) and `POST /schedules/file`
+  (multipart) are two endpoints, not one Form-based one**, deliberately mirroring the existing split between
+  `/scan/db`-style JSON-body endpoints and `/scan/file`-style `UploadFile` endpoints elsewhere in
+  `api/main.py` — this keeps Pydantic's validation/type-coercion (e.g. `columns: Optional[List[str]]`,
+  `limit: int = Field(gt=0)`) instead of hand-parsing `Form()` strings just to accommodate the one type that
+  needs a file upload.
 - **`db_discover` schedules encrypt/store the DSN exactly like `db` schedules do, but need no `table`** — the
   whole point is that every table comes from the database's own catalog *at firing time*, via the same
   `db_dispatch.discover_and_scan_database` a manual `POST /scan/db/discover/async` call uses, so a table
   added to the source database after the schedule was created is picked up automatically on the next fire,
   with no need to edit or recreate the schedule.
+- **`folder` schedules need neither a DSN nor a stored file** — `path`/`max_files` are the only config, and
+  neither is a secret (a relative path under `LOCAL_SCAN_ROOT` isn't a credential the way a DSN is), so
+  there's nothing to encrypt. Whether the server allows this at all is gated by `LOCAL_SCAN_ROOT` at
+  request/firing time, the same split `db_discover` uses for `scan_database`'s own dependency - not
+  validated inside `_validate_source`.
 - **`interval_minutes` has a server-side floor of 5** — mainly a guard against a typo (e.g. seconds
   entered where minutes were meant) hammering a source unintentionally; nothing could fire more often than
   the 60s poll interval anyway. `PATCH /schedules/{id}` only accepts `enabled`/`interval_minutes` —

@@ -7,6 +7,7 @@ import pytest
 import redis
 from fastapi.testclient import TestClient
 
+from api import history
 from api.config import REDIS_URL
 from api.main import app
 from api.tasks import celery_app
@@ -117,6 +118,47 @@ def test_scan_s3_prefix_async_returns_job_id():
     response = client.post("/scan/s3/prefix/async", json={"bucket": "argus-test", "prefix": "customers/"})
     assert response.status_code == 200
     assert "job_id" in response.json()
+
+
+def test_scan_folder_async_400s_when_local_scan_root_unset():
+    # Default state (no LOCAL_SCAN_ROOT configured) - the safe default, see
+    # api/config.py. Checked before enqueueing, so this is a clean 400 with
+    # no job ever submitted.
+    response = client.post("/scan/folder/async", json={"path": ""})
+    assert response.status_code == 400
+    assert "LOCAL_SCAN_ROOT" in response.json()["detail"]
+
+
+def test_scan_folder_async_enqueues_when_local_scan_root_is_set(monkeypatch, tmp_path):
+    import api.main as main_module
+
+    monkeypatch.setattr(main_module, "LOCAL_SCAN_ROOT", str(tmp_path))
+    response = client.post("/scan/folder/async", json={"path": ""})
+    assert response.status_code == 200
+    assert "job_id" in response.json()
+
+
+@requires_db
+def test_scan_folder_task_full_round_trip(monkeypatch, tmp_path):
+    # .apply() runs the task body synchronously in this process (no
+    # broker/worker needed) - this is what actually exercises
+    # folder_connector.scan_folder + history.record_scan end to end, unlike
+    # the two tests above which only check the submit endpoint's own request
+    # handling.
+    import api.tasks as tasks_module
+
+    (tmp_path / "customers.txt").write_bytes(b"Customer CNIC is 42101-1234567-1.")
+    monkeypatch.setattr(tasks_module, "LOCAL_SCAN_ROOT", str(tmp_path))
+
+    result = tasks_module.scan_folder_task.apply(args=("", 500, "default")).get()
+    assert "error" not in result
+    assert result["scanned_paths"] == ["customers.txt"]
+    assert result["classification"] == "restricted"
+    cnic_matches = [m for m in result["matches"] if m["type"] == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0]["path"] == "customers.txt"
+
+    asyncio.run(history.delete_scan(result["scan_id"]))
 
 
 @requires_worker

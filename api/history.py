@@ -191,15 +191,16 @@ async def count_matches_by_classification() -> Dict[str, int]:
 
 
 # "Where does sensitive data actually live" - one row per distinct source
-# (a file, a database table, an S3 object), not one row per *scan* the way
-# list_scans is. A single-source scan (file / db-one-table / s3-one-object)
-# already carries its own identity in `source`; a multi-source scan
-# (db_discover / s3_prefix) doesn't - each of ITS tables/objects only shows
-# up as a `table`/`key` field on the individual matches inside it (see
-# db_dispatch.discover_and_scan_database's per-match tagging), so those get
-# unnested via jsonb_array_elements the same way count_matches_by_
-# classification already does, one branch per (scan_type, source shape)
-# combined with UNION ALL.
+# (a file, a database table, an S3 object, a file under a scanned local
+# folder), not one row per *scan* the way list_scans is. A single-source scan
+# (file / db-one-table / s3-one-object) already carries its own identity in
+# `source`; a multi-source scan (db_discover / s3_prefix / folder) doesn't -
+# each of ITS tables/objects/files only shows up as a `table`/`key`/`path`
+# field on the individual matches inside it (see
+# db_dispatch.discover_and_scan_database's and folder.scan_folder's per-match
+# tagging), so those get unnested via jsonb_array_elements the same way
+# count_matches_by_classification already does, one branch per (scan_type,
+# source shape) combined with UNION ALL.
 #
 # `db` and `db_discover` share the same "db_table" source_kind (a table
 # named "customers" found either way is treated as the same source), and
@@ -208,7 +209,10 @@ async def count_matches_by_classification() -> Dict[str, int]:
 # or DSN a table came from (the DSN is deliberately never persisted - see
 # scan_db_task), so two different databases each happening to have a table
 # named "customers" are indistinguishable and will merge into one row. S3
-# objects don't have this problem (bucket+key is a real global identity).
+# objects don't have this problem (bucket+key is a real global identity), and
+# neither does `folder` - LOCAL_SCAN_ROOT is a single server-side root, so a
+# relative path within it is already a real, unambiguous identity, needing
+# no separate merge partner the way `db`/`s3` have `db_discover`/`s3_prefix`.
 #
 # Every branch filters out `public`-tier results - a "map" of where
 # sensitive data lives isn't useful cluttered with entries confirming a
@@ -251,6 +255,15 @@ WITH sources AS (
     SELECT 's3_object', (source->>'bucket') || '/' || (elem->>'key'), elem->>'sensitivity', created_at, id
     FROM scan_history, jsonb_array_elements(matches) AS elem
     WHERE scan_type = 's3_prefix' AND elem->>'key' IS NOT NULL
+        AND elem->>'sensitivity' != 'public'
+
+    UNION ALL
+    -- folder scans (engine/connectors/folder.py) are always multi-file, like
+    -- db_discover/s3_prefix - there's no "single file" folder scan shape to
+    -- also union in a top-level-source branch for.
+    SELECT 'folder_file', elem->>'path', elem->>'sensitivity', created_at, id
+    FROM scan_history, jsonb_array_elements(matches) AS elem
+    WHERE scan_type = 'folder' AND elem->>'path' IS NOT NULL
         AND elem->>'sensitivity' != 'public'
 ),
 ranked AS (

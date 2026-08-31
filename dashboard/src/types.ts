@@ -1,6 +1,6 @@
 export type Confidence = 'low' | 'medium' | 'high'
 export type Sensitivity = 'public' | 'internal' | 'confidential' | 'restricted'
-export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix'
+export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder'
 export type ScanMode = 'sync' | 'async'
 
 export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare'] as const
@@ -19,14 +19,18 @@ export interface Match {
   /** Set only for db_discover matches - which table (or MongoDB collection)
    * this match came from, since a whole-database scan covers many at once. */
   table?: string
+  /** Set only for folder matches - which file (relative to LOCAL_SCAN_ROOT)
+   * this match came from, since a folder scan covers many files at once. */
+  path?: string
 }
 
 /** A source item the scan couldn't cover - `key` for an S3 object
- * (s3_prefix), `table` for a database table/collection (db_discover). Never
- * both on the same entry. */
+ * (s3_prefix), `table` for a database table/collection (db_discover), `path`
+ * for a file under a scanned folder. Never more than one on the same entry. */
 export interface SkippedObject {
   key?: string
   table?: string
+  path?: string
   reason: string
 }
 
@@ -45,6 +49,10 @@ export interface ScanResult {
   scanned_keys?: string[]
   /** db_discover only - every table (or collection) actually scanned. */
   scanned_tables?: string[]
+  /** folder only - the requested subpath (relative to LOCAL_SCAN_ROOT; "" means the whole root). */
+  path?: string
+  /** folder only - every file (relative to LOCAL_SCAN_ROOT) actually scanned. */
+  scanned_paths?: string[]
   skipped?: SkippedObject[]
   truncated?: boolean
 }
@@ -72,6 +80,7 @@ export interface HistoryMatch {
   row?: number
   key?: string
   table?: string
+  path?: string
 }
 
 export interface ScanHistorySummary {
@@ -101,17 +110,17 @@ export interface TierCounts {
 }
 
 /** One row per GET /data-map entry - a distinct source (a file, a database
- * table, or an S3 object), not a scan. `source_kind` is 'file' | 'db_table' |
- * 's3_object'; `classification` is the *highest* tier ever observed for this
- * source across every scan that touched it, not just the most recent one -
- * see api/history.py's data_map() for why. A `db`/`db_discover` table named
+ * table, an S3 object, or a file under a scanned local folder), not a scan.
+ * `classification` is the *highest* tier ever observed for this source
+ * across every scan that touched it, not just the most recent one - see
+ * api/history.py's data_map() for why. A `db`/`db_discover` table named
  * "customers" and an `s3`/`s3_prefix` object at the same bucket+key both
  * merge into one row regardless of which scan type found them; two
  * *different* databases each having a table with the same name are
  * indistinguishable here (no DSN is ever persisted) and will also merge -
  * a known, accepted limitation, not a bug. */
 export interface DataMapEntry {
-  source_kind: 'file' | 'db_table' | 's3_object'
+  source_kind: 'file' | 'db_table' | 's3_object' | 'folder_file'
   source_key: string
   classification: Sensitivity
   last_scanned_at: string
@@ -202,7 +211,7 @@ export interface IntegrationCreated extends Integration {
  * dashboard only ever writes them once, at creation. `last_run_status` means
  * "did the enqueue succeed", not "did the scan succeed" - check last_job_id
  * on the Jobs/History pages for the actual outcome. */
-export type ScheduleScanType = 'db' | 'db_discover' | 's3' | 's3_prefix' | 'file'
+export type ScheduleScanType = 'db' | 'db_discover' | 's3' | 's3_prefix' | 'file' | 'folder'
 
 export interface ScheduledScan {
   id: string

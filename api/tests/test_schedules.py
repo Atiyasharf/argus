@@ -203,6 +203,19 @@ def test_create_db_discover_schedule_requires_dsn():
 
 
 @requires_db
+def test_create_folder_schedule_needs_no_dsn_or_table():
+    async def _test():
+        created = await schedules.create_schedule("folder", "default", 60, {"path": "customers", "max_files": 100})
+        try:
+            assert created["scan_type"] == "folder"
+            assert created["config"] == {"path": "customers", "max_files": 100}
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_test())
+
+
+@requires_db
 def test_interval_minutes_floor_is_enforced():
     async def _test():
         try:
@@ -335,6 +348,34 @@ def test_poll_scheduled_scans_enqueues_a_db_discover_job(monkeypatch):
             assert job_row is not None
             assert job_row["scan_type"] == "db_discover"
             assert job_row["source"] == {"max_tables": 50}
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_test())
+
+
+@requires_db
+@requires_redis
+def test_poll_scheduled_scans_enqueues_a_folder_job(monkeypatch):
+    # LOCAL_SCAN_ROOT doesn't need to be set for this - firing only enqueues
+    # the task (see api/tasks.py's scan_folder_task, which checks it itself
+    # once the worker actually picks the job up); this test only covers the
+    # poll/claim/record orchestration, same scope as its s3/db_discover
+    # siblings above.
+    async def _test():
+        created = await schedules.create_schedule("folder", "default", 5, {"path": "customers", "max_files": 100})
+        try:
+            await _force_due(created["id"])
+            await tasks._poll_scheduled_scans()
+
+            refreshed = await schedules.get_schedule(created["id"])
+            assert refreshed["last_run_status"] == "enqueued"
+            assert refreshed["last_job_id"] is not None
+
+            job_row = await jobs.get_job(refreshed["last_job_id"])
+            assert job_row is not None
+            assert job_row["scan_type"] == "folder"
+            assert job_row["source"] == {"path": "customers", "max_files": 100}
         finally:
             await schedules.delete_schedule(created["id"])
 

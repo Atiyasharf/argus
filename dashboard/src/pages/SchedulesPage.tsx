@@ -4,7 +4,7 @@ import { ApiError, createFileSchedule, createSchedule, deleteSchedule, listSched
 import type { ScheduledScan, ScheduleScanType } from '../types'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-const SCHEDULABLE_TYPES: ScheduleScanType[] = ['s3', 's3_prefix', 'db', 'db_discover', 'file']
+const SCHEDULABLE_TYPES: ScheduleScanType[] = ['s3', 's3_prefix', 'db', 'db_discover', 'file', 'folder']
 
 const TYPE_LABELS: Record<ScheduleScanType, string> = {
   db: 'Database',
@@ -12,6 +12,7 @@ const TYPE_LABELS: Record<ScheduleScanType, string> = {
   s3: 'S3',
   s3_prefix: 'S3 Prefix',
   file: 'File',
+  folder: 'Folder',
 }
 
 const INTERVAL_PRESETS = [
@@ -48,6 +49,7 @@ function summarizeSource(s: ScheduledScan): string {
   if (s.scan_type === 'db') return String(c.table ?? '—')
   if (s.scan_type === 'db_discover') return `whole database (up to ${c.max_tables ?? '?'} tables)`
   if (s.scan_type === 'file') return s.filename ?? '—'
+  if (s.scan_type === 'folder') return `folder: ${c.path || '/'} (up to ${c.max_files ?? '?'} files)`
   return '—'
 }
 
@@ -69,6 +71,9 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
   const [limit, setLimit] = useState('')
   const [maxTables, setMaxTables] = useState('')
 
+  const [folderPath, setFolderPath] = useState('')
+  const [maxFiles, setMaxFiles] = useState('')
+
   const [file, setFile] = useState<File | null>(null)
 
   const [submitting, setSubmitting] = useState(false)
@@ -86,7 +91,9 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
           ? dsn.trim().length > 0 && table.trim().length > 0
           : scanType === 'db_discover'
             ? dsn.trim().length > 0
-            : file !== null)
+            : scanType === 'folder'
+              ? true // no required field - an empty path means "the whole configured root"
+              : file !== null)
 
   function resetFields() {
     setBucket('')
@@ -98,6 +105,8 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
     setColumns('')
     setLimit('')
     setMaxTables('')
+    setFolderPath('')
+    setMaxFiles('')
     setFile(null)
   }
 
@@ -127,6 +136,8 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
           columns: parsedColumns,
           limit: limit.trim() ? Number(limit) : undefined,
           maxTables: maxTables.trim() ? Number(maxTables) : undefined,
+          path: folderPath.trim() || undefined,
+          maxFiles: maxFiles.trim() ? Number(maxFiles) : undefined,
         })
       }
       resetFields()
@@ -312,6 +323,31 @@ function AddScheduleForm({ onAdded }: { onAdded: () => void }) {
                 value={limit}
                 onChange={(e) => setLimit(e.target.value)}
                 placeholder="1000"
+                className={inputClass}
+              />
+            </Field>
+          </div>
+        </div>
+      )}
+
+      {scanType === 'folder' && (
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-[var(--ink-faint)]">
+            Scans a folder already accessible to the server (see LOCAL_SCAN_ROOT) — files added since the
+            last run are picked up automatically. Disabled unless the server has that configured.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Path (optional — blank = whole configured root)">
+              <input value={folderPath} onChange={(e) => setFolderPath(e.target.value)} placeholder="customers/" className={inputClass} />
+            </Field>
+            <Field label="Max files (optional, cap 5000)">
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={maxFiles}
+                onChange={(e) => setMaxFiles(e.target.value)}
+                placeholder="500"
                 className={inputClass}
               />
             </Field>

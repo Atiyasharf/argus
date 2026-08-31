@@ -33,9 +33,10 @@ function summarizeSource(job: JobSummary): string {
   if (typeof s.bucket === 'string' && typeof s.key === 'string') return `s3://${s.bucket}/${s.key}`
   if (typeof s.bucket === 'string' && typeof s.prefix === 'string') return `s3://${s.bucket}/${s.prefix}*`
   if (typeof s.table === 'string') return s.table
-  // db_discover jobs don't know which tables until the scan actually runs -
-  // only max_tables (the request-time cap) is known at submit time.
+  // db_discover/folder jobs don't know which tables/files until the scan
+  // actually runs - only the request-time cap is known at submit time.
   if (typeof s.max_tables === 'number') return `whole database (up to ${s.max_tables} tables)`
+  if (typeof s.max_files === 'number') return `folder: ${(s.path as string) || '/'} (up to ${s.max_files} files)`
   return '—'
 }
 

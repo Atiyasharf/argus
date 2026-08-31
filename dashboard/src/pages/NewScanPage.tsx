@@ -8,18 +8,19 @@ import {
   submitDbScanAsync,
   submitFileScan,
   submitFileScanAsync,
+  submitFolderScan,
   submitS3PrefixScan,
   submitS3Scan,
   submitS3ScanAsync,
   submitTextScan,
 } from '../api'
-import type { ScanResult } from '../types'
+import type { ScanResult, SkippedObject } from '../types'
 import ScanReportView from '../components/ScanReportView'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix'
+type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix' | 'folder'
 
-const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix']
+const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix', 'folder']
 
 const MODE_LABELS: Record<Mode, string> = {
   text: 'Text',
@@ -28,12 +29,13 @@ const MODE_LABELS: Record<Mode, string> = {
   dbdiscover: 'Discover DB',
   s3: 'S3',
   s3prefix: 'S3 Prefix',
+  folder: 'Folder',
 }
 
-// dbdiscover/s3prefix have no sync endpoint at all - listing+scanning an
-// unknown number of tables/objects is exactly the kind of work the job queue
-// exists for - so both are always async and have no "run in background"
-// toggle to show.
+// dbdiscover/s3prefix/folder have no sync endpoint at all - listing+scanning
+// an unknown number of tables/objects/files is exactly the kind of work the
+// job queue exists for - so all three are always async and have no "run in
+// background" toggle to show.
 const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
 
 const JOB_POLL_INTERVAL_MS = 800
@@ -49,7 +51,29 @@ function sourceOf(result: ScanResult): Record<string, unknown> {
   if (result.key !== undefined) source.key = result.key
   if (result.prefix !== undefined) source.prefix = result.prefix
   if (result.scanned_tables !== undefined) source.scanned_tables = result.scanned_tables
+  if (result.path !== undefined) source.path = result.path
+  if (result.scanned_paths !== undefined) source.scanned_paths = result.scanned_paths
   return source
+}
+
+// Shared shape for the three "scanned many items at once" result types
+// (s3prefix/dbdiscover/folder) - each names its scanned-item list and its
+// skipped-item key differently, but the summary panel below them is
+// otherwise identical, so this picks whichever one the result actually has
+// rather than a three-way ternary chain in the render itself.
+function multiItemSummary(
+  result: ScanResult,
+): { count: number; noun: string; itemKeyOf: (s: SkippedObject) => string | undefined; canNarrow: boolean } | null {
+  if (result.scanned_keys) {
+    return { count: result.scanned_keys.length, noun: 'object', itemKeyOf: (s) => s.key, canNarrow: true }
+  }
+  if (result.scanned_tables) {
+    return { count: result.scanned_tables.length, noun: 'table', itemKeyOf: (s) => s.table, canNarrow: false }
+  }
+  if (result.scanned_paths) {
+    return { count: result.scanned_paths.length, noun: 'file', itemKeyOf: (s) => s.path, canNarrow: true }
+  }
+  return null
 }
 
 async function waitForJob(jobId: string, onStatus: (status: string) => void): Promise<ScanResult> {
@@ -108,6 +132,9 @@ export default function NewScanPage() {
   const [prefix, setPrefix] = useState('')
   const [maxObjects, setMaxObjects] = useState('')
 
+  const [folderPath, setFolderPath] = useState('')
+  const [maxFiles, setMaxFiles] = useState('')
+
   const [submitting, setSubmitting] = useState(false)
   const [jobStatus, setJobStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -124,7 +151,9 @@ export default function NewScanPage() {
             ? dsn.trim().length > 0
             : mode === 's3'
               ? bucket.trim().length > 0 && objectKey.trim().length > 0
-              : bucket.trim().length > 0
+              : mode === 'folder'
+                ? true // no required field - an empty path means "the whole configured root"
+                : bucket.trim().length > 0
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -155,6 +184,9 @@ export default function NewScanPage() {
           parsedLimit,
           policy,
         )
+        setResult(await waitForJob(job_id, setJobStatus))
+      } else if (mode === 'folder') {
+        const { job_id } = await submitFolderScan(folderPath, maxFiles.trim() ? Number(maxFiles) : undefined, policy)
         setResult(await waitForJob(job_id, setJobStatus))
       } else if (mode !== 'text' && runAsync) {
         const { job_id } =
@@ -408,6 +440,37 @@ export default function NewScanPage() {
           </div>
         )}
 
+        {mode === 'folder' && (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-[var(--ink-faint)]">
+              Always runs in the background — scans a folder already accessible to the server (see
+              LOCAL_SCAN_ROOT). Disabled unless the server has that configured. Files the engine can't scan
+              (unsupported type, too large) are skipped, not fatal.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Path (optional — blank = whole configured root)">
+                <input
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder="customers/"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Max files (optional, cap 5000)">
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={maxFiles}
+                  onChange={(e) => setMaxFiles(e.target.value)}
+                  placeholder="500"
+                  className={inputClass}
+                />
+              </Field>
+            </div>
+          </div>
+        )}
+
         <button
           type="submit"
           disabled={!canSubmit || submitting}
@@ -433,45 +496,50 @@ export default function NewScanPage() {
           </div>
           <ScanReportView
             id={result.scan_id}
-            scanType={mode === 's3prefix' ? 's3_prefix' : mode === 'dbdiscover' ? 'db_discover' : mode}
-            mode={mode === 's3prefix' || mode === 'dbdiscover' || runAsync ? 'async' : 'sync'}
+            scanType={
+              mode === 's3prefix' ? 's3_prefix' : mode === 'dbdiscover' ? 'db_discover' : mode === 'folder' ? 'folder' : mode
+            }
+            mode={mode === 's3prefix' || mode === 'dbdiscover' || mode === 'folder' || runAsync ? 'async' : 'sync'}
             policy={result.policy}
             classification={result.classification}
             source={sourceOf(result)}
             matches={result.matches}
             filenamePrefix={`argus-scan-${result.scan_id}`}
             extra={
-              (result.scanned_keys || result.scanned_tables) && (
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
-                  <p>
-                    {result.scanned_keys
-                      ? `Scanned ${result.scanned_keys.length} object${result.scanned_keys.length === 1 ? '' : 's'}`
-                      : `Scanned ${result.scanned_tables!.length} table${result.scanned_tables!.length === 1 ? '' : 's'}`}
-                    {result.truncated && (
-                      <span className="font-medium text-[var(--tier-confidential)]">
-                        {' '}
-                        · truncated — more {result.scanned_keys ? 'objects' : 'tables'} exist beyond the cap
-                        {result.scanned_keys ? ', narrow the prefix to see the rest' : ''}
-                      </span>
+              (() => {
+                const summary = multiItemSummary(result)
+                if (!summary) return null
+                return (
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] p-3 text-xs text-[var(--ink-muted)]">
+                    <p>
+                      Scanned {summary.count} {summary.noun}
+                      {summary.count === 1 ? '' : 's'}
+                      {result.truncated && (
+                        <span className="font-medium text-[var(--tier-confidential)]">
+                          {' '}
+                          · truncated — more {summary.noun}s exist beyond the cap
+                          {summary.canNarrow ? ', narrow the request to see the rest' : ''}
+                        </span>
+                      )}
+                    </p>
+                    {result.skipped && result.skipped.length > 0 && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer">
+                          Skipped {result.skipped.length} {summary.noun}
+                          {result.skipped.length === 1 ? '' : 's'}
+                        </summary>
+                        <ul className="mt-1 list-disc pl-4">
+                          {result.skipped.map((s) => (
+                            <li key={summary.itemKeyOf(s)}>
+                              <code>{summary.itemKeyOf(s)}</code>: {s.reason}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
-                  </p>
-                  {result.skipped && result.skipped.length > 0 && (
-                    <details className="mt-1">
-                      <summary className="cursor-pointer">
-                        Skipped {result.skipped.length} {result.scanned_keys ? 'object' : 'table'}
-                        {result.skipped.length === 1 ? '' : 's'}
-                      </summary>
-                      <ul className="mt-1 list-disc pl-4">
-                        {result.skipped.map((s) => (
-                          <li key={s.key ?? s.table}>
-                            <code>{s.key ?? s.table}</code>: {s.reason}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </div>
-              )
+                  </div>
+                )
+              })()
             }
           />
         </div>

@@ -13,11 +13,13 @@ interface MatchLike {
   row?: number
   key?: string
   table?: string
+  path?: string
 }
 
 function locationOf(m: MatchLike): string {
   if (m.table !== undefined) return `${m.table} · ${m.column ?? '—'} · row ${m.row}`
   if (m.column !== undefined) return `${m.column} · row ${m.row}`
+  if (m.path !== undefined) return m.path
   return m.key ?? '—'
 }
 
@@ -27,7 +29,9 @@ export default function MatchesTable({ matches }: { matches: MatchLike[] }) {
   }
 
   const hasText = matches.some((m) => m.text !== undefined)
-  const hasLocation = matches.some((m) => m.column !== undefined || m.key !== undefined || m.table !== undefined)
+  const hasLocation = matches.some(
+    (m) => m.column !== undefined || m.key !== undefined || m.table !== undefined || m.path !== undefined,
+  )
 
   return (
     <div className="overflow-x-auto rounded-xl border border-[var(--border)]">

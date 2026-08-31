@@ -81,6 +81,41 @@ def test_data_map_merges_db_and_db_discover_scans_of_the_same_table():
 
 
 @requires_db
+def test_data_map_unnests_folder_matches_per_file():
+    root_tag = uuid.uuid4().hex[:8]
+    scan_id = _record(
+        "folder",
+        "restricted",
+        [
+            {
+                "type": "CNIC",
+                "start": 0,
+                "end": 16,
+                "confidence": "high",
+                "sensitivity": "restricted",
+                "path": f"argus_data_map_test_{root_tag}/customers/a.txt",
+            },
+            {
+                "type": "MOBILE_PK",
+                "start": 0,
+                "end": 12,
+                "confidence": "medium",
+                "sensitivity": "internal",
+                "path": f"argus_data_map_test_{root_tag}/customers/b.txt",
+            },
+        ],
+        {"path": "customers", "scanned_paths": ["customers/a.txt", "customers/b.txt"], "skipped": [], "truncated": False},
+    )
+    try:
+        rows = asyncio.run(history.data_map(limit=500))
+        by_key = {r["source_key"]: r for r in rows if r["source_kind"] == "folder_file" and root_tag in r["source_key"]}
+        assert by_key[f"argus_data_map_test_{root_tag}/customers/a.txt"]["classification"] == "restricted"
+        assert by_key[f"argus_data_map_test_{root_tag}/customers/b.txt"]["classification"] == "internal"
+    finally:
+        asyncio.run(history.delete_scan(scan_id))
+
+
+@requires_db
 def test_data_map_unnests_s3_prefix_matches_per_object():
     bucket = f"argus-data-map-test-{uuid.uuid4().hex[:8]}"
     scan_id = _record(

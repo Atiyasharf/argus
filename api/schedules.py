@@ -36,7 +36,7 @@ _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_scheduled_scans_due ON sched
 # Same per-database-not-per-connection reasoning as history._schema_ready / jobs._schema_ready.
 _schema_ready = False
 
-_SCAN_TYPES = {"db", "db_discover", "s3", "s3_prefix", "file"}
+_SCAN_TYPES = {"db", "db_discover", "s3", "s3_prefix", "file", "folder"}
 
 # The Celery Beat poll runs every 60s (see api/tasks.py) - anything shorter than
 # this floor couldn't actually run more often than that anyway, so a smaller
@@ -121,6 +121,14 @@ def _validate_source(
     elif scan_type == "file":
         if not file_content or not filename:
             raise InvalidSchedule("A file schedule needs an uploaded file")
+    elif scan_type == "folder":
+        # Nothing to require here - `path` (even "", meaning the whole
+        # configured root) has no mandatory field the way s3_prefix's bucket
+        # does, and there's no secret to encrypt (a relative path isn't a
+        # credential). Whether the server even allows this at all is gated
+        # by LOCAL_SCAN_ROOT at firing/request time, not here - the same
+        # split db_discover uses for its own scan_database dependency.
+        pass
     return None
 
 
