@@ -121,3 +121,60 @@ def scan_folder(
         "skipped": skipped,
         "truncated": truncated,
     }
+
+
+def _is_noise_path(rel_path: str) -> bool:
+    """True if any directory segment of `rel_path` is one of _SKIP_DIR_NAMES -
+    the browser-upload equivalent of list_files's `dirnames[:]` pruning.
+    os.walk never even reports what's inside a pruned directory, so
+    scan_uploaded_files matches that: a noise entry is dropped before
+    max_files is applied, not counted as "skipped" (skipped implies a real
+    candidate that failed, not something that was never a candidate)."""
+    return any(part in _SKIP_DIR_NAMES for part in Path(rel_path).parts[:-1])
+
+
+def scan_uploaded_files(
+    files: List[Tuple[str, bytes]],
+    *,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    custom_patterns: Optional[List[CustomPatternDef]] = None,
+) -> Dict[str, Any]:
+    """scan_folder's browser-upload counterpart: `files` already arrived as
+    (relative_path, content) pairs in the request - a <input webkitdirectory>
+    folder selection - so there's no root/subpath and no PathEscapesRoot check
+    here, since nothing on this server's filesystem is ever touched. Same
+    per-item skip-not-abort behavior and return shape as scan_folder
+    otherwise, so callers (the Celery task, the Data Map) don't need to know
+    which source the files actually came from."""
+    real_files = [(rel_path, data) for rel_path, data in files if not _is_noise_path(rel_path)]
+    truncated = len(real_files) > max_files
+    items = real_files[:max_files]
+
+    matches: List[Match] = []
+    scanned_paths: List[str] = []
+    skipped: List[Dict[str, str]] = []
+
+    for rel_path, data in items:
+        if len(data) > max_file_bytes:
+            skipped.append(
+                {"path": rel_path, "reason": f"{rel_path} is {len(data)} bytes, exceeds the {max_file_bytes}-byte scan limit"}
+            )
+            continue
+        try:
+            text = file_connector.extract_text(rel_path, data)
+        except ValueError as exc:
+            skipped.append({"path": rel_path, "reason": str(exc)})
+            continue
+
+        scanned_paths.append(rel_path)
+        for match in detect_all(text, custom_patterns=custom_patterns):
+            match.metadata = {**match.metadata, "path": rel_path}
+            matches.append(match)
+
+    return {
+        "matches": matches,
+        "scanned_paths": scanned_paths,
+        "skipped": skipped,
+        "truncated": truncated,
+    }

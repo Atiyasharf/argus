@@ -403,6 +403,63 @@ def scan_folder_task(self, path: str, max_files: int, policy: str = "default") -
     }
 
 
+@celery_app.task(name="argus.scan_folder_upload", bind=True)
+def scan_folder_upload_task(
+    self, files_b64: List[List[str]], max_files: int, policy: str = "default"
+) -> Dict[str, Any]:
+    """Browser-upload counterpart to scan_folder_task above - no
+    LOCAL_SCAN_ROOT dependency at all, since the files already arrived as
+    bytes in the original request rather than being read off the server's
+    own filesystem. `files_b64` is a list of [relative_path, content_b64]
+    pairs (a plain list-of-lists, not a list of tuples, since that's what
+    survives the Celery/Redis JSON round trip)."""
+    scan_id = self.request.id
+    files = [(rel_path, base64.b64decode(content_b64)) for rel_path, content_b64 in files_b64]
+
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
+    result = folder_connector.scan_uploaded_files(files, max_files=max_files, custom_patterns=custom_defs)
+
+    matches = result["matches"]
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
+    match_dicts = [
+        {
+            "type": match.detector,
+            "text": match.text,
+            "start": match.start,
+            "end": match.end,
+            "confidence": match.confidence.value,
+            "sensitivity": tier.value,
+            "path": match.metadata["path"],
+        }
+        for match, tier in zip(matches, tiers)
+    ]
+    _run_coro(
+        history.record_scan(
+            scan_id,
+            "folder_upload",
+            "async",
+            policy,
+            overall.value,
+            match_dicts,
+            source={
+                "scanned_paths": result["scanned_paths"],
+                "skipped": result["skipped"],
+                "truncated": result["truncated"],
+            },
+        )
+    )
+    return {
+        "scan_id": scan_id,
+        "policy": policy,
+        "classification": overall.value,
+        "scanned_paths": result["scanned_paths"],
+        "skipped": result["skipped"],
+        "truncated": result["truncated"],
+        "matches": match_dicts,
+    }
+
+
 @celery_app.task(name="argus.poll_scheduled_scans")
 def poll_scheduled_scans_task() -> None:
     _run_coro(_poll_scheduled_scans())

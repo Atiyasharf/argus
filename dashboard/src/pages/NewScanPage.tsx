@@ -9,6 +9,7 @@ import {
   submitFileScan,
   submitFileScanAsync,
   submitFolderScan,
+  submitFolderUploadScan,
   submitS3PrefixScan,
   submitS3Scan,
   submitS3ScanAsync,
@@ -18,9 +19,9 @@ import type { ScanResult, SkippedObject } from '../types'
 import ScanReportView from '../components/ScanReportView'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix' | 'folder'
+type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix' | 'folder' | 'folderupload'
 
-const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix', 'folder']
+const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix', 'folder', 'folderupload']
 
 const MODE_LABELS: Record<Mode, string> = {
   text: 'Text',
@@ -30,12 +31,13 @@ const MODE_LABELS: Record<Mode, string> = {
   s3: 'S3',
   s3prefix: 'S3 Prefix',
   folder: 'Folder',
+  folderupload: 'Upload Folder',
 }
 
-// dbdiscover/s3prefix/folder have no sync endpoint at all - listing+scanning
-// an unknown number of tables/objects/files is exactly the kind of work the
-// job queue exists for - so all three are always async and have no "run in
-// background" toggle to show.
+// dbdiscover/s3prefix/folder/folderupload have no sync endpoint at all -
+// listing+scanning an unknown number of tables/objects/files is exactly the
+// kind of work the job queue exists for - so all four are always async and
+// have no "run in background" toggle to show.
 const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
 
 const JOB_POLL_INTERVAL_MS = 800
@@ -135,6 +137,9 @@ export default function NewScanPage() {
   const [folderPath, setFolderPath] = useState('')
   const [maxFiles, setMaxFiles] = useState('')
 
+  const [folderUploadFiles, setFolderUploadFiles] = useState<File[]>([])
+  const [folderUploadMaxFiles, setFolderUploadMaxFiles] = useState('')
+
   const [submitting, setSubmitting] = useState(false)
   const [jobStatus, setJobStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -153,7 +158,9 @@ export default function NewScanPage() {
               ? bucket.trim().length > 0 && objectKey.trim().length > 0
               : mode === 'folder'
                 ? true // no required field - an empty path means "the whole configured root"
-                : bucket.trim().length > 0
+                : mode === 'folderupload'
+                  ? folderUploadFiles.length > 0
+                  : bucket.trim().length > 0
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -187,6 +194,13 @@ export default function NewScanPage() {
         setResult(await waitForJob(job_id, setJobStatus))
       } else if (mode === 'folder') {
         const { job_id } = await submitFolderScan(folderPath, maxFiles.trim() ? Number(maxFiles) : undefined, policy)
+        setResult(await waitForJob(job_id, setJobStatus))
+      } else if (mode === 'folderupload') {
+        const { job_id } = await submitFolderUploadScan(
+          folderUploadFiles,
+          folderUploadMaxFiles.trim() ? Number(folderUploadMaxFiles) : undefined,
+          policy,
+        )
         setResult(await waitForJob(job_id, setJobStatus))
       } else if (mode !== 'text' && runAsync) {
         const { job_id } =
@@ -471,6 +485,45 @@ export default function NewScanPage() {
           </div>
         )}
 
+        {mode === 'folderupload' && (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-[var(--ink-faint)]">
+              Always runs in the background. No server configuration needed — pick a folder from your own
+              device and it's uploaded and scanned directly, mixed file types included. Files the engine
+              can't scan (unsupported type, too large) are skipped, not fatal.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Folder">
+                <input
+                  type="file"
+                  // webkitdirectory/directory aren't in React's built-in input
+                  // typings - real DOM attributes browsers support regardless.
+                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                  multiple
+                  onChange={(e) => setFolderUploadFiles(Array.from(e.target.files ?? []))}
+                  className="text-sm text-[var(--ink-muted)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent-soft)] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-[var(--accent-ink)]"
+                />
+              </Field>
+              <Field label="Max files (optional, cap 5000)">
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={folderUploadMaxFiles}
+                  onChange={(e) => setFolderUploadMaxFiles(e.target.value)}
+                  placeholder="500"
+                  className={inputClass}
+                />
+              </Field>
+            </div>
+            {folderUploadFiles.length > 0 && (
+              <p className="text-xs text-[var(--ink-muted)]">
+                {folderUploadFiles.length} file{folderUploadFiles.length === 1 ? '' : 's'} selected
+              </p>
+            )}
+          </div>
+        )}
+
         <button
           type="submit"
           disabled={!canSubmit || submitting}
@@ -497,9 +550,21 @@ export default function NewScanPage() {
           <ScanReportView
             id={result.scan_id}
             scanType={
-              mode === 's3prefix' ? 's3_prefix' : mode === 'dbdiscover' ? 'db_discover' : mode === 'folder' ? 'folder' : mode
+              mode === 's3prefix'
+                ? 's3_prefix'
+                : mode === 'dbdiscover'
+                  ? 'db_discover'
+                  : mode === 'folder'
+                    ? 'folder'
+                    : mode === 'folderupload'
+                      ? 'folder_upload'
+                      : mode
             }
-            mode={mode === 's3prefix' || mode === 'dbdiscover' || mode === 'folder' || runAsync ? 'async' : 'sync'}
+            mode={
+              mode === 's3prefix' || mode === 'dbdiscover' || mode === 'folder' || mode === 'folderupload' || runAsync
+                ? 'async'
+                : 'sync'
+            }
             policy={result.policy}
             classification={result.classification}
             source={sourceOf(result)}

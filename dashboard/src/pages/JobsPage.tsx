@@ -37,6 +37,9 @@ function summarizeSource(job: JobSummary): string {
   // actually runs - only the request-time cap is known at submit time.
   if (typeof s.max_tables === 'number') return `whole database (up to ${s.max_tables} tables)`
   if (typeof s.max_files === 'number') return `folder: ${(s.path as string) || '/'} (up to ${s.max_files} files)`
+  // folder_upload jobs know their exact file count at submit time - the
+  // files already arrived in the request, unlike a path-based folder scan.
+  if (typeof s.file_count === 'number') return `uploaded folder (${s.file_count} file${s.file_count === 1 ? '' : 's'})`
   return '—'
 }
 

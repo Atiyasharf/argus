@@ -214,6 +214,17 @@ async def count_matches_by_classification() -> Dict[str, int]:
 # relative path within it is already a real, unambiguous identity, needing
 # no separate merge partner the way `db`/`s3` have `db_discover`/`s3_prefix`.
 #
+# `folder_upload` (a browser <input webkitdirectory> upload, no
+# LOCAL_SCAN_ROOT involved) shares `file`'s source_kind rather than
+# `folder_file`'s - deliberately: `folder_file` means "a path relative to
+# this server's one configured root", a real persistent identity, while an
+# uploaded folder's relative paths are exactly as ephemeral as a plain `file`
+# upload's filename already is (nothing ties either back to a specific
+# machine or session). Two unrelated uploads that happen to both contain
+# "notes.txt" merge into one row either way - the same accepted weak-identity
+# tradeoff `file` already makes, just extended to folder uploads instead of
+# invented anew for them.
+#
 # Every branch filters out `public`-tier results - a "map" of where
 # sensitive data lives isn't useful cluttered with entries confirming a
 # source has nothing sensitive in it; showing only sources with an actual
@@ -264,6 +275,14 @@ WITH sources AS (
     SELECT 'folder_file', elem->>'path', elem->>'sensitivity', created_at, id
     FROM scan_history, jsonb_array_elements(matches) AS elem
     WHERE scan_type = 'folder' AND elem->>'path' IS NOT NULL
+        AND elem->>'sensitivity' != 'public'
+
+    UNION ALL
+    -- folder_upload (browser folder upload) shares 'file's source_kind, not
+    -- 'folder_file's - see the comment above this CTE for why.
+    SELECT 'file', elem->>'path', elem->>'sensitivity', created_at, id
+    FROM scan_history, jsonb_array_elements(matches) AS elem
+    WHERE scan_type = 'folder_upload' AND elem->>'path' IS NOT NULL
         AND elem->>'sensitivity' != 'public'
 ),
 ranked AS (

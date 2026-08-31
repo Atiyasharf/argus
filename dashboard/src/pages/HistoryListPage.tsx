@@ -6,7 +6,17 @@ import SensitivityBadge from '../components/SensitivityBadge'
 import ExportButtons from '../components/ExportButtons'
 import RowExportButtons from '../components/RowExportButtons'
 
-const SCAN_TYPES: Array<ScanType | 'all'> = ['all', 'text', 'file', 'db', 'db_discover', 's3', 's3_prefix', 'folder']
+const SCAN_TYPES: Array<ScanType | 'all'> = [
+  'all',
+  'text',
+  'file',
+  'db',
+  'db_discover',
+  's3',
+  's3_prefix',
+  'folder',
+  'folder_upload',
+]
 
 function summarizeSource(row: ScanHistorySummary): string {
   const s = row.source

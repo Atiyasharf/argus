@@ -103,3 +103,54 @@ def test_scan_folder_respects_subpath(tmp_path):
     _write(tmp_path, "other/b.txt", b"Customer CNIC is 42101-1234567-1.")
     result = folder.scan_folder(str(tmp_path), "customers")
     assert result["scanned_paths"] == ["customers/a.txt"]
+
+
+def test_scan_uploaded_files_finds_matches_and_tags_path():
+    files = [
+        ("customers/a.txt", b"Customer CNIC is 42101-1234567-1."),
+        ("customers/b.txt", b"Nothing sensitive here."),
+    ]
+    result = folder.scan_uploaded_files(files)
+    assert set(result["scanned_paths"]) == {"customers/a.txt", "customers/b.txt"}
+    assert result["skipped"] == []
+    assert result["truncated"] is False
+    cnic_matches = [m for m in result["matches"] if m.detector == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0].metadata["path"] == "customers/a.txt"
+
+
+def test_scan_uploaded_files_skips_unsupported_extension_and_scans_rest():
+    files = [
+        ("readable.txt", b"Customer CNIC is 42101-1234567-1."),
+        ("legacy.doc", b"not actually a doc file"),
+    ]
+    result = folder.scan_uploaded_files(files)
+    assert "readable.txt" in result["scanned_paths"]
+    assert any(s["path"] == "legacy.doc" for s in result["skipped"])
+    assert any(m.detector == "CNIC" for m in result["matches"])
+
+
+def test_scan_uploaded_files_skips_oversized_file():
+    files = [("big.txt", b"x" * 100)]
+    result = folder.scan_uploaded_files(files, max_file_bytes=10)
+    assert result["scanned_paths"] == []
+    assert "exceeds" in result["skipped"][0]["reason"]
+
+
+def test_scan_uploaded_files_drops_noise_paths_without_counting_them_skipped():
+    files = [
+        ("real.txt", b"hello"),
+        (".git/objects/junk", b"junk"),
+        ("node_modules/pkg/index.js", b"console.log(1)"),
+    ]
+    result = folder.scan_uploaded_files(files, max_files=1)
+    assert result["scanned_paths"] == ["real.txt"]
+    assert result["skipped"] == []
+    assert result["truncated"] is False
+
+
+def test_scan_uploaded_files_reports_truncated_when_cap_reached():
+    files = [(f"file{i}.txt", b"hello") for i in range(5)]
+    result = folder.scan_uploaded_files(files, max_files=3)
+    assert len(result["scanned_paths"]) == 3
+    assert result["truncated"] is True
