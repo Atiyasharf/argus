@@ -80,6 +80,13 @@ def test_extracts_csv_content():
     assert "42101-1234567-1" in text
 
 
+def test_extracts_md_content():
+    # No dedicated parser needed - Markdown syntax is plain text, so this
+    # decodes the same way .txt/.csv do, formatting characters and all.
+    text = file_connector.extract_text("notes.md", b"# Customer\n\n- CNIC: **42101-1234567-1**\n")
+    assert "42101-1234567-1" in text
+
+
 def test_unsupported_extension_raises():
     # .doc (legacy pre-2007 Word) is deliberately not supported - see the
     # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
