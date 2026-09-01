@@ -46,6 +46,51 @@ def _build_docx(paragraphs=(), table_rows=None) -> bytes:
     return buf.getvalue()
 
 
+def _build_odt(paragraphs=(), table_rows=None) -> bytes:
+    from odf.opendocument import OpenDocumentText
+    from odf.table import Table, TableCell, TableRow
+    from odf.text import P
+
+    document = OpenDocumentText()
+    for text in paragraphs:
+        document.text.addElement(P(text=text))
+    if table_rows:
+        table = Table()
+        for row_values in table_rows:
+            row = TableRow()
+            for value in row_values:
+                cell = TableCell()
+                cell.addElement(P(text=value))
+                row.addElement(cell)
+            table.addElement(row)
+        document.text.addElement(table)
+    buf = io.BytesIO()
+    document.save(buf)
+    return buf.getvalue()
+
+
+def _build_ods(sheets: dict) -> bytes:
+    """sheets is {sheet_name: [[row, of, cells], ...]}."""
+    from odf.opendocument import OpenDocumentSpreadsheet
+    from odf.table import Table, TableCell, TableRow
+    from odf.text import P
+
+    document = OpenDocumentSpreadsheet()
+    for name, rows in sheets.items():
+        table = Table(name=name)
+        for row_values in rows:
+            row = TableRow()
+            for value in row_values:
+                cell = TableCell()
+                cell.addElement(P(text=value))
+                row.addElement(cell)
+            table.addElement(row)
+        document.spreadsheet.addElement(table)
+    buf = io.BytesIO()
+    document.save(buf)
+    return buf.getvalue()
+
+
 def _build_pdf(lines: list) -> bytes:
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(400, 200))
@@ -290,6 +335,64 @@ def test_extracts_docx_table_cell_text():
 def test_corrupt_docx_raises_value_error():
     with pytest.raises(ValueError, match="Could not read"):
         file_connector.extract_text("broken.docx", b"this is not a real docx file")
+
+
+# ---------------------------------------------------------------- .rtf
+
+
+def test_extracts_rtf_content():
+    raw = rb"{\rtf1\ansi\deff0 {\b Customer CNIC is} 42101-1234567-1.\par}"
+    text = file_connector.extract_text("notes.rtf", raw)
+    assert "42101-1234567-1" in text
+    # Control words themselves must not survive into the extracted text.
+    assert "\\rtf1" not in text and "\\b" not in text
+
+
+# ---------------------------------------------------------------- .odt
+
+
+def test_extracts_odt_paragraph_text():
+    content = _build_odt(paragraphs=["Customer CNIC is 42101-1234567-1."])
+    text = file_connector.extract_text("notes.odt", content)
+    assert "42101-1234567-1" in text
+
+
+def test_extracts_odt_table_cell_text_without_duplication():
+    content = _build_odt(
+        paragraphs=["Customer record:"],
+        table_rows=[["name", "cnic"], ["Ali Raza", "42101-1234567-1"]],
+    )
+    text = file_connector.extract_text("customers.odt", content)
+    assert "Customer record:" in text
+    # Exactly once - a real bug caught in testing: odfpy's getElementsByType(P)
+    # returns table-cell paragraphs too, so a naive top-level-paragraph loop
+    # plus a separate table loop double-counts every cell's text.
+    assert text.count("42101-1234567-1") == 1
+
+
+def test_corrupt_odt_raises_value_error():
+    with pytest.raises(ValueError, match="Could not read"):
+        file_connector.extract_text("broken.odt", b"this is not a real odt file")
+
+
+# ---------------------------------------------------------------- .ods
+
+
+def test_extracts_ods_content_across_sheets():
+    content = _build_ods(
+        {
+            "Customers": [["name", "cnic"], ["Ali Raza", "42101-1234567-1"]],
+            "Other": [["nothing", "sensitive"]],
+        }
+    )
+    text = file_connector.extract_text("customers.ods", content)
+    assert "42101-1234567-1" in text
+    assert "nothing" in text
+
+
+def test_corrupt_ods_raises_value_error():
+    with pytest.raises(ValueError, match="Could not read"):
+        file_connector.extract_text("broken.ods", b"this is not a real ods file")
 
 
 # ---------------------------------------------------------------- .pdf
