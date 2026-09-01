@@ -1,5 +1,11 @@
+import email
 import io
+import mailbox
+import os
 import re
+import tempfile
+from email import policy as email_policy
+from email.message import Message
 from pathlib import PurePosixPath
 from typing import FrozenSet
 
@@ -139,6 +145,11 @@ def _rejoin_wrapped_digit_runs(text: str) -> str:
 # whatever CNIC/IBAN/email/etc. value it holds, syntax characters and all,
 # exactly the same way .md's Markdown syntax doesn't hide a value from a
 # regex detector.
+# .msg (Outlook's proprietary binary email format) is deliberately not
+# included - the standard Python library for it (extract-msg) is GPL-2.0+,
+# which Argus's Apache-2.0 licensing can't depend on. .eml (a single RFC 822
+# message) and .mbox (a concatenation of them) need no such dependency at
+# all - both parse via Python's own stdlib `email`/`mailbox` modules.
 SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
     {
         ".txt",
@@ -155,6 +166,8 @@ SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
         ".docx",
         ".pdf",
         ".png",
+        ".eml",
+        ".mbox",
     }
 )
 
@@ -252,6 +265,88 @@ def _extract_pdf_text(filename: str, content: bytes) -> str:
     return _rejoin_wrapped_digit_runs("\n".join(lines))
 
 
+def _extract_email_body_text(msg: Message) -> str:
+    """Prefers every text/plain body part; a multipart message with no
+    text/plain part at all falls back to its text/html part(s) with tags
+    stripped by a crude regex (not real HTML parsing - good enough here,
+    since leftover markup fragments don't stop a regex detector from
+    matching a value inside them, this just keeps obvious tag noise out of
+    the extracted text). Attachments (any other content type) are not
+    walked into - scanning inside an email's attachments is the same kind of
+    problem as scanning inside an archive, out of scope for this connector."""
+    plain_parts = []
+    html_parts = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        try:
+            payload = part.get_content()
+        except Exception:
+            continue
+        if not isinstance(payload, str):
+            continue
+        if part.get_content_type() == "text/plain":
+            plain_parts.append(payload)
+        elif part.get_content_type() == "text/html":
+            html_parts.append(re.sub(r"<[^>]+>", " ", payload))
+
+    return "\n".join(plain_parts) if plain_parts else "\n".join(html_parts)
+
+
+def _extract_message_text(msg: Message) -> str:
+    """Headers a sensitive value could plausibly appear in (notably From/To/
+    Cc, exactly what EMAIL's own detector looks for) plus the body, via
+    _extract_email_body_text. Shared by both _extract_eml_text (one message)
+    and _extract_mbox_text (many) - an mbox is really just many .eml
+    messages back to back."""
+    lines = [f"{header}: {value}" for header in ("From", "To", "Cc", "Subject", "Date") if (value := msg.get(header))]
+    lines.append(_extract_email_body_text(msg))
+    return "\n".join(lines)
+
+
+def _extract_eml_text(filename: str, content: bytes) -> str:
+    """A single RFC 822 email, via the stdlib `email` module -
+    `policy=email_policy.default` gives modern EmailMessage objects (whose
+    `.get_content()` handles charset/quoted-printable/base64 decoding
+    automatically) rather than the legacy compat32 `Message` API. Unlike
+    every other extractor here, there's no realistic "unparseable" case to
+    raise ValueError for: RFC 822 parsing is deliberately lenient (garbage
+    input just becomes a message with empty/missing headers and everything
+    else as body), so arbitrary bytes never actually throw here - the
+    try/except below exists only as a backstop, not because it's expected
+    to trigger in practice."""
+    try:
+        msg = email.message_from_bytes(content, policy=email_policy.default)
+    except Exception as exc:
+        raise ValueError(f"Could not read '{filename}' as an email (.eml): {exc}") from exc
+    return _extract_message_text(msg)
+
+
+def _extract_mbox_text(filename: str, content: bytes) -> str:
+    """A concatenation of RFC 822 emails. `mailbox.mbox` needs an actual file
+    on disk (it manages its own file locking/reading, unlike every other
+    extractor here which works purely off in-memory bytes) - the uploaded
+    content is written to a throwaway temp file for exactly as long as
+    parsing takes, then removed. `factory` gives each message the same
+    modern EmailMessage type _extract_eml_text uses."""
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mbox") as tmp:
+            tmp.write(content)
+            tmp_path = tmp.name
+        box = mailbox.mbox(tmp_path, factory=lambda f: email.message_from_binary_file(f, policy=email_policy.default))
+        try:
+            lines = [_extract_message_text(msg) for msg in box]
+        finally:
+            box.close()
+    except Exception as exc:
+        raise ValueError(f"Could not read '{filename}' as an mbox archive: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            os.unlink(tmp_path)
+    return "\n\n".join(lines)
+
+
 def _extract_png_text(filename: str, content: bytes) -> str:
     """OCR via Tesseract, through the pytesseract wrapper. Requires the
     `tesseract` binary at runtime (installed via apt-get in
@@ -278,6 +373,8 @@ _EXTRACTORS = {
     ".docx": _extract_docx_text,
     ".pdf": _extract_pdf_text,
     ".png": _extract_png_text,
+    ".eml": _extract_eml_text,
+    ".mbox": _extract_mbox_text,
 }
 
 
@@ -285,10 +382,10 @@ def extract_text(filename: str, content: bytes) -> str:
     """Decode an uploaded file's bytes to text for scanning.
 
     Plain-text formats (.txt/.csv/.md/.tsv/.json/.xml/.yaml/.yml/.sql/.log)
-    are decoded directly; .xlsx/.docx/.pdf/.png each have dedicated
-    extraction (see the functions above). Other binary formats (legacy
-    .doc/.xls, non-PNG images) still aren't supported - see the
-    SUPPORTED_EXTENSIONS comment for why.
+    are decoded directly; .xlsx/.docx/.pdf/.png/.eml/.mbox each have
+    dedicated extraction (see the functions above). Other binary formats
+    (legacy .doc/.xls, non-PNG images, .msg) still aren't supported - see
+    the SUPPORTED_EXTENSIONS comment for why.
     """
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
