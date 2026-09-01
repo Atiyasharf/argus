@@ -107,6 +107,79 @@ def test_extracts_other_plaintext_formats(filename, content):
     assert "42101-1234567-1" in text
 
 
+def test_extracts_eml_headers_and_body():
+    raw = (
+        b"From: sender@example.com\r\n"
+        b"To: receiver@example.com\r\n"
+        b"Subject: Customer info\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"\r\n"
+        b"Customer CNIC is 42101-1234567-1.\r\n"
+    )
+    text = file_connector.extract_text("message.eml", raw)
+    assert "42101-1234567-1" in text
+    assert "sender@example.com" in text
+
+
+def test_extracts_eml_multipart_prefers_plain_over_html():
+    raw = (
+        b"From: a@example.com\r\n"
+        b'Content-Type: multipart/alternative; boundary="BOUND"\r\n'
+        b"\r\n"
+        b"--BOUND\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"\r\n"
+        b"Customer CNIC is 42101-1234567-1.\r\n"
+        b"--BOUND\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n"
+        b"\r\n"
+        b"<p>Customer CNIC is 99999-9999999-9.</p>\r\n"
+        b"--BOUND--\r\n"
+    )
+    text = file_connector.extract_text("message.eml", raw)
+    assert "42101-1234567-1" in text
+    assert "99999-9999999-9" not in text
+
+
+def test_extracts_eml_falls_back_to_html_when_no_plain_part():
+    raw = (
+        b"From: a@example.com\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n"
+        b"\r\n"
+        b"<p>Customer CNIC is 42101-1234567-1.</p>\r\n"
+    )
+    text = file_connector.extract_text("message.eml", raw)
+    assert "42101-1234567-1" in text
+
+
+def test_eml_on_arbitrary_bytes_does_not_raise():
+    # RFC 822 parsing is deliberately lenient - unlike every other format
+    # here, there's no realistic "corrupt file" case that raises: garbage
+    # input just becomes a message with no real headers and everything else
+    # folded into the body.
+    file_connector.extract_text("message.eml", b"\xff\xfe\x00\x01" * 10)
+
+
+def test_extracts_mbox_multiple_messages():
+    raw = (
+        b"From MAILER-DAEMON Fri Jan  1 00:00:00 2026\r\n"
+        b"From: a@example.com\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"\r\n"
+        b"Customer CNIC is 42101-1234567-1.\r\n"
+        b"\r\n"
+        b"From MAILER-DAEMON Fri Jan  1 00:01:00 2026\r\n"
+        b"From: b@example.com\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"\r\n"
+        b"Nothing sensitive here.\r\n"
+    )
+    text = file_connector.extract_text("archive.mbox", raw)
+    assert "42101-1234567-1" in text
+    assert "a@example.com" in text
+    assert "Nothing sensitive here." in text
+
+
 def test_unsupported_extension_raises():
     # .doc (legacy pre-2007 Word) is deliberately not supported - see the
     # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
