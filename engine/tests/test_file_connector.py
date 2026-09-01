@@ -102,7 +102,7 @@ def _build_pdf(lines: list) -> bytes:
     return buf.getvalue()
 
 
-def _build_png_with_text(text: str) -> bytes:
+def _build_image_with_text(text: str, image_format: str = "PNG") -> bytes:
     img = Image.new("RGB", (900, 150), color="white")
     draw = ImageDraw.Draw(img)
     # Pillow's built-in scalable default font - no external TTF file needed,
@@ -111,8 +111,12 @@ def _build_png_with_text(text: str) -> bytes:
     font = ImageFont.load_default(size=36)
     draw.text((20, 40), text, fill="black", font=font)
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf, format=image_format)
     return buf.getvalue()
+
+
+def _build_png_with_text(text: str) -> bytes:
+    return _build_image_with_text(text, "PNG")
 
 
 def test_extracts_txt_content():
@@ -573,3 +577,29 @@ def test_png_ocr_feeds_into_real_detection():
 def test_corrupt_png_raises_value_error():
     with pytest.raises(ValueError, match="Could not read"):
         file_connector.extract_text("broken.png", b"this is not a real png file")
+
+
+# ------------------------------------------------ .jpg/.jpeg/.tiff/.bmp
+
+
+@requires_tesseract
+@pytest.mark.parametrize(
+    "filename,image_format",
+    [
+        ("scan.jpg", "JPEG"),
+        ("scan.jpeg", "JPEG"),
+        ("scan.tiff", "TIFF"),
+        ("scan.bmp", "BMP"),
+    ],
+)
+def test_extracts_text_via_ocr_from_other_image_formats(filename, image_format):
+    # Same OCR path .png already uses (_extract_image_text) - Pillow opens
+    # each of these natively, no format-specific code needed.
+    content = _build_image_with_text("CNIC 42101-1234567-1", image_format)
+    text = file_connector.extract_text(filename, content)
+    assert "42101-1234567-1" in text
+
+
+def test_corrupt_jpg_raises_value_error():
+    with pytest.raises(ValueError, match="Could not read"):
+        file_connector.extract_text("broken.jpg", b"this is not a real jpg file")

@@ -134,9 +134,12 @@ def _rejoin_wrapped_digit_runs(text: str) -> str:
 # need an entirely separate library (xlrd, and something like antiword/
 # textract for .doc - the latter pulls in GPL-licensed tools in places) with
 # its own license/maintenance status to verify, for formats that are now
-# rare in practice. Image formats other than .png (e.g. .jpg) aren't wired
-# up yet either - not a licensing concern like the legacy formats, just not
-# asked for yet; adding one is a single line once it is.
+# rare in practice.
+#
+# .jpg/.jpeg/.tiff/.bmp all go through the exact same _extract_image_text
+# OCR path .png already used - no new dependency, since Pillow (already a
+# dependency for .png) opens all of these natively, and pytesseract's OCR
+# step doesn't care what format the image started as.
 #
 # .md needs no dedicated extractor - Markdown's syntax (#, **, [text](url),
 # ...) is plain text, not a binary container the way .xlsx/.docx/.pdf are, so
@@ -179,6 +182,10 @@ SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
         ".odt",
         ".pdf",
         ".png",
+        ".jpg",
+        ".jpeg",
+        ".tiff",
+        ".bmp",
         ".eml",
         ".mbox",
     }
@@ -425,32 +432,42 @@ def _extract_mbox_text(filename: str, content: bytes) -> str:
     return "\n\n".join(lines)
 
 
-def _extract_png_text(filename: str, content: bytes) -> str:
+def _extract_image_text(filename: str, content: bytes) -> str:
     """OCR via Tesseract, through the pytesseract wrapper. Requires the
     `tesseract` binary at runtime (installed via apt-get in
     deploy/api.Dockerfile, NOT a pip package - pytesseract only wraps the
     CLI, it isn't an OCR engine itself). Best-effort text recognition, not
     lossless extraction like every other connector here - accuracy depends
-    on image resolution, contrast, and font/handwriting, so a PNG scan
+    on image resolution, contrast, and font/handwriting, so an image scan
     finding nothing is weaker evidence of "nothing sensitive here" than the
     same result from a text-layer format.
+
+    Shared across every raster format this connector supports (.png/.jpg/
+    .jpeg/.tiff/.bmp) - Pillow's Image.open already detects the real format
+    from the file's own header bytes, not its extension, and pytesseract
+    works identically once an image is open regardless of its original
+    format, so there's nothing PNG-specific left in this function.
     """
     try:
         image = Image.open(io.BytesIO(content))
     except Exception as exc:
-        raise ValueError(f"Could not read '{filename}' as a PNG image: {exc}") from exc
+        raise ValueError(f"Could not read '{filename}' as an image: {exc}") from exc
 
     try:
         return pytesseract.image_to_string(image)
     except pytesseract.TesseractNotFoundError as exc:
-        raise ValueError("Tesseract OCR is not installed on this server - PNG scanning is unavailable") from exc
+        raise ValueError("Tesseract OCR is not installed on this server - image scanning is unavailable") from exc
 
 
 _EXTRACTORS = {
     ".xlsx": _extract_xlsx_text,
     ".docx": _extract_docx_text,
     ".pdf": _extract_pdf_text,
-    ".png": _extract_png_text,
+    ".png": _extract_image_text,
+    ".jpg": _extract_image_text,
+    ".jpeg": _extract_image_text,
+    ".tiff": _extract_image_text,
+    ".bmp": _extract_image_text,
     ".eml": _extract_eml_text,
     ".mbox": _extract_mbox_text,
     ".rtf": _extract_rtf_text,
@@ -463,10 +480,11 @@ def extract_text(filename: str, content: bytes) -> str:
     """Decode an uploaded file's bytes to text for scanning.
 
     Plain-text formats (.txt/.csv/.md/.tsv/.json/.xml/.yaml/.yml/.sql/.log)
-    are decoded directly; .xlsx/.docx/.pdf/.png/.eml/.mbox/.rtf/.odt/.ods
-    each have dedicated extraction (see the functions above). Other binary
-    formats (legacy .doc/.xls, non-PNG images, .msg) still aren't supported -
-    see the SUPPORTED_EXTENSIONS comment for why.
+    are decoded directly; .xlsx/.docx/.pdf/.eml/.mbox/.rtf/.odt/.ods each
+    have dedicated extraction, and .png/.jpg/.jpeg/.tiff/.bmp all share one
+    OCR extractor (see the functions above). Other binary formats (legacy
+    .doc/.xls, .msg) still aren't supported - see the SUPPORTED_EXTENSIONS
+    comment for why.
     """
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
