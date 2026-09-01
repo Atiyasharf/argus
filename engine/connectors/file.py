@@ -13,7 +13,12 @@ import docx
 import openpyxl
 import pypdf
 import pytesseract
+from odf import table as odf_table
+from odf import teletype as odf_teletype
+from odf import text as odf_text
+from odf.opendocument import load as load_odf
 from PIL import Image
+from striprtf.striprtf import rtf_to_text
 
 # A number that's too wide for a narrow PDF table column doesn't get
 # truncated - the PDF's own layout engine wraps it across two or more
@@ -150,6 +155,11 @@ def _rejoin_wrapped_digit_runs(text: str) -> str:
 # which Argus's Apache-2.0 licensing can't depend on. .eml (a single RFC 822
 # message) and .mbox (a concatenation of them) need no such dependency at
 # all - both parse via Python's own stdlib `email`/`mailbox` modules.
+#
+# .rtf (via striprtf, BSD-3-Clause) and .odt/.ods (via odfpy, dual-licensed
+# and used here under its Apache-2.0 option - matching Argus's own license)
+# were both license-checked before adding, same diligence as every other
+# dependency in this file.
 SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
     {
         ".txt",
@@ -162,8 +172,11 @@ SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
         ".yml",
         ".sql",
         ".log",
+        ".rtf",
         ".xlsx",
         ".docx",
+        ".ods",
+        ".odt",
         ".pdf",
         ".png",
         ".eml",
@@ -231,6 +244,71 @@ def _extract_docx_text(filename: str, content: bytes) -> str:
             cells = [cell.text for cell in row.cells if cell.text]
             if cells:
                 lines.append(" ".join(cells))
+    return "\n".join(lines)
+
+
+def _extract_rtf_text(filename: str, content: bytes) -> str:
+    """RTF's control words (\\b, \\par, ...) are themselves plain ASCII, so
+    decoding as latin-1 (never fails - it's a 1:1 mapping over all 256 byte
+    values, unlike utf-8) is enough to hand striprtf a string; any non-ASCII
+    character is instead represented by RTF's own \\uNNNN escape, which
+    striprtf resolves back to the real character regardless of this file's
+    original byte encoding."""
+    try:
+        return rtf_to_text(content.decode("latin-1"))
+    except Exception as exc:
+        raise ValueError(f"Could not read '{filename}' as an RTF document: {exc}") from exc
+
+
+def _extract_odt_text(filename: str, content: bytes) -> str:
+    """Every paragraph's text, plus every table cell's text - same shape as
+    _extract_docx_text above, .odt's own tables included. odf.teletype's
+    extractText walks an element's children for its text content, which is
+    also what lets this recover text a paragraph splits across multiple
+    runs (bold/italic spans, ...), not just a top-level text node.
+
+    Unlike python-docx's `document.paragraphs` (top-level body paragraphs
+    only), odfpy's getElementsByType(P) returns *every* <text:p> in the
+    document regardless of nesting - including ones inside a table cell -
+    confirmed empirically, not assumed. Extracting those again via the
+    table-cell loop below would double every table cell's text in the
+    output, doubling its match count too. The cell paragraphs are
+    identified up front and excluded from the top-level paragraph pass so
+    each one is only extracted once."""
+    try:
+        document = load_odf(io.BytesIO(content))
+    except Exception as exc:
+        raise ValueError(f"Could not read '{filename}' as an OpenDocument text file: {exc}") from exc
+
+    cells = document.getElementsByType(odf_table.TableCell)
+    cell_paragraph_ids = {id(p) for cell in cells for p in cell.getElementsByType(odf_text.P)}
+
+    lines = [
+        odf_teletype.extractText(p) for p in document.getElementsByType(odf_text.P) if id(p) not in cell_paragraph_ids
+    ]
+    for row in document.getElementsByType(odf_table.TableRow):
+        cell_texts = [odf_teletype.extractText(cell) for cell in row.getElementsByType(odf_table.TableCell)]
+        cell_texts = [c for c in cell_texts if c]
+        if cell_texts:
+            lines.append(" ".join(cell_texts))
+    return "\n".join(line for line in lines if line)
+
+
+def _extract_ods_text(filename: str, content: bytes) -> str:
+    """Every cell's text, tab-joined per row - same tab-not-space reasoning
+    as _extract_xlsx_text above (lets _synthesize_column_labeled_rows
+    re-derive "Header: value" pairs for label-anchored detectors)."""
+    try:
+        document = load_odf(io.BytesIO(content))
+    except Exception as exc:
+        raise ValueError(f"Could not read '{filename}' as an OpenDocument spreadsheet: {exc}") from exc
+
+    lines = []
+    for row in document.getElementsByType(odf_table.TableRow):
+        cells = [odf_teletype.extractText(cell) for cell in row.getElementsByType(odf_table.TableCell)]
+        cells = [c for c in cells if c]
+        if cells:
+            lines.append("\t".join(cells))
     return "\n".join(lines)
 
 
@@ -375,6 +453,9 @@ _EXTRACTORS = {
     ".png": _extract_png_text,
     ".eml": _extract_eml_text,
     ".mbox": _extract_mbox_text,
+    ".rtf": _extract_rtf_text,
+    ".odt": _extract_odt_text,
+    ".ods": _extract_ods_text,
 }
 
 
@@ -382,10 +463,10 @@ def extract_text(filename: str, content: bytes) -> str:
     """Decode an uploaded file's bytes to text for scanning.
 
     Plain-text formats (.txt/.csv/.md/.tsv/.json/.xml/.yaml/.yml/.sql/.log)
-    are decoded directly; .xlsx/.docx/.pdf/.png/.eml/.mbox each have
-    dedicated extraction (see the functions above). Other binary formats
-    (legacy .doc/.xls, non-PNG images, .msg) still aren't supported - see
-    the SUPPORTED_EXTENSIONS comment for why.
+    are decoded directly; .xlsx/.docx/.pdf/.png/.eml/.mbox/.rtf/.odt/.ods
+    each have dedicated extraction (see the functions above). Other binary
+    formats (legacy .doc/.xls, non-PNG images, .msg) still aren't supported -
+    see the SUPPORTED_EXTENSIONS comment for why.
     """
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
