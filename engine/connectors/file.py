@@ -130,7 +130,33 @@ def _rejoin_wrapped_digit_runs(text: str) -> str:
 # .md needs no dedicated extractor - Markdown's syntax (#, **, [text](url),
 # ...) is plain text, not a binary container the way .xlsx/.docx/.pdf are, so
 # it falls through to the same UTF-8 decode .txt/.csv already use below.
-SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset({".txt", ".csv", ".md", ".xlsx", ".docx", ".pdf", ".png"})
+#
+# Same reasoning extends to every format below that's just structured plain
+# text, not a binary container - .tsv (tab-delimited, same family as .csv),
+# .json/.xml/.yaml/.yml (all text-serialized data formats), .sql (text DDL/
+# DML), .log (plain text by definition). None of these need parsing to find
+# sensitive values in them - the raw serialized text already contains
+# whatever CNIC/IBAN/email/etc. value it holds, syntax characters and all,
+# exactly the same way .md's Markdown syntax doesn't hide a value from a
+# regex detector.
+SUPPORTED_EXTENSIONS: FrozenSet[str] = frozenset(
+    {
+        ".txt",
+        ".csv",
+        ".md",
+        ".tsv",
+        ".json",
+        ".xml",
+        ".yaml",
+        ".yml",
+        ".sql",
+        ".log",
+        ".xlsx",
+        ".docx",
+        ".pdf",
+        ".png",
+    }
+)
 
 
 def _extract_xlsx_text(filename: str, content: bytes) -> str:
@@ -258,10 +284,11 @@ _EXTRACTORS = {
 def extract_text(filename: str, content: bytes) -> str:
     """Decode an uploaded file's bytes to text for scanning.
 
-    Plain-text formats (.txt/.csv/.md) are decoded directly; .xlsx/.docx/.pdf/
-    .png each have dedicated extraction (see the functions above). Other
-    binary formats (legacy .doc/.xls, non-PNG images) still aren't
-    supported - see the SUPPORTED_EXTENSIONS comment for why.
+    Plain-text formats (.txt/.csv/.md/.tsv/.json/.xml/.yaml/.yml/.sql/.log)
+    are decoded directly; .xlsx/.docx/.pdf/.png each have dedicated
+    extraction (see the functions above). Other binary formats (legacy
+    .doc/.xls, non-PNG images) still aren't supported - see the
+    SUPPORTED_EXTENSIONS comment for why.
     """
     suffix = PurePosixPath(filename).suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:

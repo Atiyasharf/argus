@@ -87,6 +87,26 @@ def test_extracts_md_content():
     assert "42101-1234567-1" in text
 
 
+@pytest.mark.parametrize(
+    "filename,content",
+    [
+        ("customers.tsv", b"name\tcnic\nAli\t42101-1234567-1\n"),
+        ("customers.json", b'{"name": "Ali", "cnic": "42101-1234567-1"}'),
+        ("customers.xml", b"<customer><cnic>42101-1234567-1</cnic></customer>"),
+        ("customers.yaml", b"name: Ali\ncnic: 42101-1234567-1\n"),
+        ("customers.yml", b"name: Ali\ncnic: 42101-1234567-1\n"),
+        ("seed.sql", b"INSERT INTO customers (cnic) VALUES ('42101-1234567-1');"),
+        ("app.log", b"2026-08-31 12:00:00 INFO customer cnic=42101-1234567-1\n"),
+    ],
+)
+def test_extracts_other_plaintext_formats(filename, content):
+    # Same no-dedicated-parser reasoning as .md above - each of these is
+    # structured plain text, not a binary container, so the value is found
+    # in the raw decoded text exactly as stored.
+    text = file_connector.extract_text(filename, content)
+    assert "42101-1234567-1" in text
+
+
 def test_unsupported_extension_raises():
     # .doc (legacy pre-2007 Word) is deliberately not supported - see the
     # SUPPORTED_EXTENSIONS comment in engine/connectors/file.py for why.
