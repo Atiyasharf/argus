@@ -65,3 +65,28 @@ def test_public_ip_with_context_far_from_negative_keyword_still_high():
     matches = ip_address.detect(text)
     assert len(matches) == 1
     assert matches[0].confidence == Confidence.HIGH
+
+
+def test_bare_numbered_heading_at_line_start_is_low():
+    # Real false positive: a docx heading numbered "3.1.2.1 Some Title" with
+    # no keyword like "clause"/"section" next to it at all - the only signal
+    # is that it's alone at the start of a line, followed by title text.
+    text = "Some intro paragraph.\n3.1.2.1 Access Control Reviews\nMore body text."
+    matches = ip_address.detect(text)
+    assert len(matches) == 1
+    assert matches[0].text == "3.1.2.1"
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["looks_like_heading_number"] is True
+
+
+def test_numbered_heading_at_start_of_document_is_low():
+    text = "3.1.2.1 Access Control Reviews\nBody text follows."
+    matches = ip_address.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.LOW
+
+
+def test_dotted_number_mid_sentence_is_not_treated_as_heading():
+    matches = ip_address.detect("The server responded from 8.8.8.8 during the test.")
+    assert len(matches) == 1
+    assert matches[0].metadata["looks_like_heading_number"] is False
