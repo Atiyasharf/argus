@@ -18,6 +18,7 @@ from api.integrations import InvalidIntegration
 from api.schedules import InvalidSchedule
 from api.tasks import (
     celery_app,
+    scan_archive_task,
     scan_db_discover_task,
     scan_db_task,
     scan_file_task,
@@ -26,6 +27,7 @@ from api.tasks import (
     scan_s3_prefix_task,
     scan_s3_task,
 )
+from engine.connectors import archive as archive_connector
 from engine.connectors import db as db_connector
 from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
@@ -46,6 +48,13 @@ MAX_ASYNC_FILE_BYTES = 10 * 1024 * 1024
 # incrementally as each part is read rather than after the fact, so an
 # oversized upload 400s without ever fully buffering in memory.
 MAX_ASYNC_FOLDER_UPLOAD_BYTES = 100 * 1024 * 1024
+
+# The archive itself, compressed, before any member is ever decompressed -
+# a coarse first gate, not the real defense against a decompression bomb
+# (that's engine/connectors/archive.py's own per-member and total-uncompressed
+# caps, applied inside scan_archive_task once this endpoint has already
+# accepted the upload).
+MAX_ASYNC_ARCHIVE_BYTES = 50 * 1024 * 1024
 
 
 class ScanRequest(BaseModel):
@@ -584,6 +593,37 @@ async def scan_folder_upload_async(
 
     task = scan_folder_upload_task.delay(files_b64, max_files, policy)
     await jobs.record_job(task.id, "folder_upload", policy, source={"file_count": len(files)})
+    return JobResponse(job_id=task.id)
+
+
+@app.post("/scan/archive/async", response_model=JobResponse, dependencies=[Depends(require_api_key)])
+async def scan_archive_async(
+    file: UploadFile = File(...),
+    policy: str = "default",
+    max_files: int = Query(default=500, gt=0, le=5000),
+) -> JobResponse:
+    # Always async, same "unknown number of items" reasoning as
+    # /scan/folder-upload/async and /scan/s3/prefix/async. The archive
+    # format itself (.zip/.tar/.tar.gz/.tgz/.gz/.7z) is validated here before
+    # enqueueing, same as identifier validation on /scan/db/async - a fast,
+    # synchronous 400 rather than a job that fails asynchronously.
+    filename = file.filename or ""
+    try:
+        archive_connector.validate_archive_filename(filename)
+    except archive_connector.UnsupportedArchiveType as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    content = await file.read()
+    if len(content) > MAX_ASYNC_ARCHIVE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Archive is {len(content)} bytes, exceeds the {MAX_ASYNC_ARCHIVE_BYTES}-byte async scan limit",
+        )
+    await _resolve_policy(policy)
+
+    content_b64 = base64.b64encode(content).decode("ascii")
+    task = scan_archive_task.delay(filename, content_b64, max_files, policy)
+    await jobs.record_job(task.id, "archive", policy, source={"filename": filename})
     return JobResponse(job_id=task.id)
 
 

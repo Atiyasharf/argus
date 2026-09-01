@@ -147,6 +147,37 @@ def test_data_map_unnests_folder_upload_matches_per_file_under_file_kind():
 
 
 @requires_db
+def test_data_map_unnests_archive_matches_per_member_under_file_kind():
+    # archive shares 'file's source_kind for the same reason folder_upload
+    # does - see the comment above _DATA_MAP_SQL in api/history.py.
+    root_tag = uuid.uuid4().hex[:8]
+    scan_id = _record(
+        "archive",
+        "restricted",
+        [
+            {
+                "type": "CNIC",
+                "start": 0,
+                "end": 16,
+                "confidence": "high",
+                "sensitivity": "restricted",
+                "path": f"argus_data_map_test_{root_tag}/customers/a.txt",
+            },
+        ],
+        {"filename": "bundle.zip", "scanned_paths": [f"argus_data_map_test_{root_tag}/customers/a.txt"], "skipped": [], "truncated": False},
+    )
+    try:
+        rows = asyncio.run(history.data_map(limit=500))
+        matching = [
+            r for r in rows if r["source_kind"] == "file" and r["source_key"] == f"argus_data_map_test_{root_tag}/customers/a.txt"
+        ]
+        assert len(matching) == 1
+        assert matching[0]["classification"] == "restricted"
+    finally:
+        asyncio.run(history.delete_scan(scan_id))
+
+
+@requires_db
 def test_data_map_unnests_s3_prefix_matches_per_object():
     bucket = f"argus-data-map-test-{uuid.uuid4().hex[:8]}"
     scan_id = _record(

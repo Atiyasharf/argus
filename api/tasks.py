@@ -6,6 +6,7 @@ from celery import Celery
 
 from api import crypto, custom_patterns, custom_policies, history, jobs, schedules
 from api.config import LOCAL_SCAN_ROOT, REDIS_URL, S3_ENDPOINT_URL, S3_REGION_NAME
+from engine.connectors import archive as archive_connector
 from engine.connectors import db as db_connector
 from engine.connectors import db_dispatch
 from engine.connectors import file as file_connector
@@ -451,6 +452,64 @@ def scan_folder_upload_task(
     )
     return {
         "scan_id": scan_id,
+        "policy": policy,
+        "classification": overall.value,
+        "scanned_paths": result["scanned_paths"],
+        "skipped": result["skipped"],
+        "truncated": result["truncated"],
+        "matches": match_dicts,
+    }
+
+
+@celery_app.task(name="argus.scan_archive", bind=True)
+def scan_archive_task(self, filename: str, content_b64: str, max_files: int, policy: str = "default") -> Dict[str, Any]:
+    """Scans every file inside an uploaded archive (.zip/.tar/.tar.gz/.tgz/
+    .gz/.7z) - same shape as scan_folder_upload_task above, one archive
+    instead of many loose files. `content_b64` is the whole archive's own
+    bytes, base64-encoded for the Celery/Redis JSON round trip."""
+    scan_id = self.request.id
+    content = base64.b64decode(content_b64)
+
+    base_policy, policy_tiers = _resolve_policy_sync(policy)
+    custom_defs, pattern_tiers = _load_custom_patterns()
+    try:
+        result = archive_connector.scan_archive(filename, content, max_files=max_files, custom_patterns=custom_defs)
+    except (ValueError, archive_connector.UnsupportedArchiveType) as exc:
+        return {"scan_id": scan_id, "error": str(exc)}
+
+    matches = result["matches"]
+    tiers, overall = _classify(matches, base_policy, {**policy_tiers, **pattern_tiers})
+    match_dicts = [
+        {
+            "type": match.detector,
+            "text": match.text,
+            "start": match.start,
+            "end": match.end,
+            "confidence": match.confidence.value,
+            "sensitivity": tier.value,
+            "path": match.metadata["path"],
+        }
+        for match, tier in zip(matches, tiers)
+    ]
+    _run_coro(
+        history.record_scan(
+            scan_id,
+            "archive",
+            "async",
+            policy,
+            overall.value,
+            match_dicts,
+            source={
+                "filename": filename,
+                "scanned_paths": result["scanned_paths"],
+                "skipped": result["skipped"],
+                "truncated": result["truncated"],
+            },
+        )
+    )
+    return {
+        "scan_id": scan_id,
+        "filename": filename,
         "policy": policy,
         "classification": overall.value,
         "scanned_paths": result["scanned_paths"],

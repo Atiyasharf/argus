@@ -223,7 +223,8 @@ async def count_matches_by_classification() -> Dict[str, int]:
 # machine or session). Two unrelated uploads that happen to both contain
 # "notes.txt" merge into one row either way - the same accepted weak-identity
 # tradeoff `file` already makes, just extended to folder uploads instead of
-# invented anew for them.
+# invented anew for them. `archive` (a scanned .zip/.tar/.gz/.7z, its members
+# unnested the same way) shares this reasoning and this source_kind too.
 #
 # Every branch filters out `public`-tier results - a "map" of where
 # sensitive data lives isn't useful cluttered with entries confirming a
@@ -283,6 +284,17 @@ WITH sources AS (
     SELECT 'file', elem->>'path', elem->>'sensitivity', created_at, id
     FROM scan_history, jsonb_array_elements(matches) AS elem
     WHERE scan_type = 'folder_upload' AND elem->>'path' IS NOT NULL
+        AND elem->>'sensitivity' != 'public'
+
+    UNION ALL
+    -- archive (engine/connectors/archive.py) shares 'file's source_kind for
+    -- the exact same reason folder_upload does - an in-archive member path
+    -- has no persistent identity beyond "some upload once contained a file
+    -- at this path", not a real, stable location the way folder_file's
+    -- LOCAL_SCAN_ROOT-relative path is.
+    SELECT 'file', elem->>'path', elem->>'sensitivity', created_at, id
+    FROM scan_history, jsonb_array_elements(matches) AS elem
+    WHERE scan_type = 'archive' AND elem->>'path' IS NOT NULL
         AND elem->>'sensitivity' != 'public'
 ),
 ranked AS (
