@@ -7,6 +7,7 @@ def test_public_ip_with_context_is_high():
     assert len(matches) == 1
     assert matches[0].confidence == Confidence.HIGH
     assert matches[0].metadata["private_or_reserved"] is False
+    assert matches[0].metadata["near_document_reference_keyword"] is False
 
 
 def test_public_ip_without_context_is_medium():
@@ -39,3 +40,28 @@ def test_out_of_range_octet_does_not_match():
 
 def test_no_match_in_unrelated_text():
     assert ip_address.detect("Nothing sensitive here.") == []
+
+
+def test_clause_number_is_low():
+    # Real false positive seen on ISO 27001 course-material docx headings -
+    # a dotted 4-number clause reference matches the IPv4 shape exactly.
+    matches = ip_address.detect("See Clause 7.2.1.4 for the control text.")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["near_document_reference_keyword"] is True
+
+
+def test_issue_version_number_is_low():
+    matches = ip_address.detect("Security of Human Resources - Issue 2.1.3.4")
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.LOW
+    assert matches[0].metadata["near_document_reference_keyword"] is True
+
+
+def test_public_ip_with_context_far_from_negative_keyword_still_high():
+    # A negative keyword outside the 20-char window shouldn't suppress a
+    # real, contextually-flagged IP elsewhere in the same text.
+    text = "Chapter 1 introduction. " + "x" * 30 + " Client IP address 8.8.8.8 flagged."
+    matches = ip_address.detect(text)
+    assert len(matches) == 1
+    assert matches[0].confidence == Confidence.HIGH

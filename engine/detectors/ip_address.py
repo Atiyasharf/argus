@@ -16,6 +16,17 @@ IPV6_PATTERN = re.compile(r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b")
 
 CONTEXT_KEYWORDS = ["ip address", "ip:", "client ip", "source ip", "server", "host"]
 
+# A dotted 4-number sequence is just as often a document reference as a real
+# IP - clause/control numbering ("7.2.1.4"), version/issue lines ("Issue
+# 2.1.3.4"), page/figure/table numbers. These words showing up right next to
+# the match are a strong signal it's document structure, not a network
+# address - seen for real on ISO 27001 course-material docx headings, where
+# every such match was a false positive.
+NEGATIVE_CONTEXT_KEYWORDS = [
+    "issue", "version", "revision", "rev.", "clause", "section", "annex",
+    "appendix", "chapter", "part", "control", "figure", "table", "page",
+]
+
 
 def _is_private_or_reserved(value: str) -> bool:
     """A private/loopback/link-local address (10.x, 192.168.x, 127.x, ...)
@@ -35,8 +46,11 @@ def detect(text: str) -> List[Match]:
         for m in pattern.finditer(text):
             raw = m.group()
             private = _is_private_or_reserved(raw)
+            near_negative = has_nearby_keyword(text, m.start(), m.end(), NEGATIVE_CONTEXT_KEYWORDS, window=20)
 
-            if private:
+            if near_negative:
+                confidence = Confidence.LOW
+            elif private:
                 confidence = Confidence.LOW
             elif has_nearby_keyword(text, m.start(), m.end(), CONTEXT_KEYWORDS):
                 confidence = Confidence.HIGH
@@ -50,7 +64,7 @@ def detect(text: str) -> List[Match]:
                     start=m.start(),
                     end=m.end(),
                     confidence=confidence,
-                    metadata={"private_or_reserved": private},
+                    metadata={"private_or_reserved": private, "near_document_reference_keyword": near_negative},
                 )
             )
     return matches
