@@ -27,6 +27,19 @@ NEGATIVE_CONTEXT_KEYWORDS = [
     "appendix", "chapter", "part", "control", "figure", "table", "page",
 ]
 
+# Bare numbered headings ("3.1.2.1 Access Control Reviews") carry no keyword
+# at all - the only signal is structural: the number sits alone at the start
+# of a line and is immediately followed by the heading's title text, not
+# embedded mid-sentence the way a real IP address always is. Seen for real
+# on an ISO 27001 course-material docx where every dotted-number heading in
+# the document was being flagged as a public IP.
+_LINE_START = re.compile(r"(?:\A|[\r\n])[ \t]*\Z")
+_FOLLOWED_BY_TITLE_TEXT = re.compile(r"\A[ \t]+[^\W\d_]")
+
+
+def _looks_like_heading_number(text: str, start: int, end: int) -> bool:
+    return bool(_LINE_START.search(text[:start])) and bool(_FOLLOWED_BY_TITLE_TEXT.match(text[end : end + 5]))
+
 
 def _is_private_or_reserved(value: str) -> bool:
     """A private/loopback/link-local address (10.x, 192.168.x, 127.x, ...)
@@ -47,8 +60,9 @@ def detect(text: str) -> List[Match]:
             raw = m.group()
             private = _is_private_or_reserved(raw)
             near_negative = has_nearby_keyword(text, m.start(), m.end(), NEGATIVE_CONTEXT_KEYWORDS, window=20)
+            heading_number = pattern is IPV4_PATTERN and _looks_like_heading_number(text, m.start(), m.end())
 
-            if near_negative:
+            if near_negative or heading_number:
                 confidence = Confidence.LOW
             elif private:
                 confidence = Confidence.LOW
@@ -64,7 +78,11 @@ def detect(text: str) -> List[Match]:
                     start=m.start(),
                     end=m.end(),
                     confidence=confidence,
-                    metadata={"private_or_reserved": private, "near_document_reference_keyword": near_negative},
+                    metadata={
+                        "private_or_reserved": private,
+                        "near_document_reference_keyword": near_negative,
+                        "looks_like_heading_number": heading_number,
+                    },
                 )
             )
     return matches
