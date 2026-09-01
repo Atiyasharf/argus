@@ -1,6 +1,6 @@
 export type Confidence = 'low' | 'medium' | 'high'
 export type Sensitivity = 'public' | 'internal' | 'confidential' | 'restricted'
-export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder' | 'folder_upload'
+export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder' | 'folder_upload' | 'archive'
 export type ScanMode = 'sync' | 'async'
 
 export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare'] as const
@@ -119,9 +119,10 @@ export interface TierCounts {
  * *different* databases each having a table with the same name are
  * indistinguishable here (no DSN is ever persisted) and will also merge -
  * a known, accepted limitation, not a bug. `folder_upload` (browser folder
- * upload) shares `file`'s source_kind rather than getting its own - an
- * uploaded file's relative path is just as ephemeral an identity as a plain
- * uploaded file's name already is. */
+ * upload) and `archive` (a scanned .zip/.tar/.gz/.7z) both share `file`'s
+ * source_kind rather than getting their own - an uploaded/in-archive file's
+ * relative path is just as ephemeral an identity as a plain uploaded file's
+ * name already is. */
 export interface DataMapEntry {
   source_kind: 'file' | 'db_table' | 's3_object' | 'folder_file'
   source_key: string

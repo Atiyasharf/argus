@@ -16,6 +16,7 @@ const SCAN_TYPES: Array<ScanType | 'all'> = [
   's3_prefix',
   'folder',
   'folder_upload',
+  'archive',
 ]
 
 function summarizeSource(row: ScanHistorySummary): string {

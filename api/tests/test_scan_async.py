@@ -204,6 +204,58 @@ def test_scan_folder_upload_task_full_round_trip():
     asyncio.run(history.delete_scan(result["scan_id"]))
 
 
+def test_scan_archive_async_rejects_unsupported_extension_before_enqueueing():
+    response = client.post(
+        "/scan/archive/async",
+        files={"file": ("notes.rar", b"whatever", "application/octet-stream")},
+    )
+    assert response.status_code == 400
+    assert "Unsupported archive type" in response.json()["detail"]
+
+
+def test_scan_archive_async_enqueues_a_real_zip():
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("notes.txt", "hello")
+    response = client.post(
+        "/scan/archive/async",
+        files={"file": ("bundle.zip", buf.getvalue(), "application/zip")},
+    )
+    assert response.status_code == 200
+    assert "job_id" in response.json()
+
+
+@requires_db
+def test_scan_archive_task_full_round_trip():
+    # Same .apply()-in-process reasoning as the folder/folder-upload
+    # round-trip tests above - exercises archive_connector.scan_archive +
+    # history.record_scan end to end with no broker/worker needed.
+    import base64
+    import io
+    import zipfile
+
+    import api.tasks as tasks_module
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("customers/a.txt", "Customer CNIC is 42101-1234567-1.")
+        zf.writestr("customers/b.txt", "Nothing sensitive here.")
+    content_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    result = tasks_module.scan_archive_task.apply(args=("bundle.zip", content_b64, 500, "default")).get()
+    assert "error" not in result
+    assert set(result["scanned_paths"]) == {"customers/a.txt", "customers/b.txt"}
+    assert result["classification"] == "restricted"
+    cnic_matches = [m for m in result["matches"] if m["type"] == "CNIC"]
+    assert len(cnic_matches) == 1
+    assert cnic_matches[0]["path"] == "customers/a.txt"
+
+    asyncio.run(history.delete_scan(result["scan_id"]))
+
+
 @requires_worker
 @requires_db
 def test_scan_db_discover_async_round_trip():

@@ -29,7 +29,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
         ▲
         │
  engine/connectors
- (file.py, db.py + mysql_db.py/mssql_db.py/oracle_db.py/mongo_db.py + db_dispatch.py, s3.py, folder.py —
+ (file.py, db.py + mysql_db.py/mssql_db.py/oracle_db.py/mongo_db.py + db_dispatch.py, s3.py, folder.py, archive.py —
   turn a source into plain text or row/column values)
 ```
 
@@ -38,7 +38,7 @@ off the request thread (`api/tasks.py`) — same detect → classify logic eithe
 ```
 engine/
   detectors/      cnic.py, iban_pk.py, ntn.py, mobile.py, mrn.py, passport.py, base.py
-  connectors/      file.py, db.py, mysql_db.py, mssql_db.py, oracle_db.py, mongo_db.py, db_dispatch.py, s3.py, folder.py
+  connectors/      file.py, db.py, mysql_db.py, mssql_db.py, oracle_db.py, mongo_db.py, db_dispatch.py, s3.py, folder.py, archive.py
   policy/           engine.py (Tier, load_policy_pack, classify_matches, overall_tier)
   tests/            one test file per detector/connector/policy module
 api/
@@ -314,14 +314,30 @@ recovers correctly and completely, with no truncation and no duplicate or swallo
 Connectors turn a source into something `detect_all` can run on; they contain no detection logic
 themselves.
 
-- **`file.py`** — `extract_text(filename, content: bytes) -> str`. Supports `.txt`/`.csv` (decoded as
-  plain UTF-8 text), `.xlsx` (added 2026-08-10, via `openpyxl`), `.docx` (via `python-docx`), `.pdf`
-  (via `pypdf`), and `.png` (via `pytesseract` + a real Tesseract OCR install - see below). All raise
-  `ValueError` for anything else, for undecodable `.txt`/`.csv` bytes, or for content that isn't actually
-  a readable file of the claimed type. Every format is flattened to the same one-string blob `.csv`
-  already got - not the structured row/column tracking `db.py`'s `scan_table` does - so `extract_text`'s
-  `str`-in-`str`-out contract (and every caller of it, in `api/main.py` and `api/tasks.py`) needed no
-  changes as each format was added.
+- **`file.py`** — `extract_text(filename, content: bytes) -> str`. Supports plain-text passthrough for
+  `.txt`/`.csv`/`.md`/`.tsv`/`.json`/`.xml`/`.yaml`/`.yml`/`.sql`/`.log` (decoded as UTF-8 - none of these
+  are binary containers, so the raw serialized text already contains whatever sensitive value it holds,
+  syntax characters and all); dedicated extraction for `.xlsx` (via `openpyxl`), `.docx` (via
+  `python-docx`), `.pdf` (via `pypdf`), `.rtf` (via `striprtf`, BSD-3-Clause), `.odt`/`.ods` (via `odfpy`,
+  used under its Apache-2.0 license option), and `.eml`/`.mbox` (via the stdlib `email`/`mailbox` modules
+  - no dependency needed); OCR via `pytesseract` (+ a real Tesseract install, see below) shared across
+  every raster image format: `.png`/`.jpg`/`.jpeg`/`.tiff`/`.bmp`. All raise `ValueError` for anything
+  else, for undecodable plain-text bytes, or for content that isn't actually a readable file of the
+  claimed type. Every format is flattened to the same one-string blob `.csv` already got - not the
+  structured row/column tracking `db.py`'s `scan_table` does - so `extract_text`'s `str`-in-`str`-out
+  contract (and every caller of it, in `api/main.py` and `api/tasks.py`) needed no changes as each format
+  was added.
+  - **`.eml`/`.mbox`** extract the From/To/Cc/Subject/Date headers plus every `text/plain` body part
+    (falling back to `text/html` with tags crudely stripped, only when no `text/plain` part exists at
+    all); attachments are not walked into - scanning inside an email's attachments is the same kind of
+    problem as scanning inside an archive (see `archive.py` below), out of scope for this connector.
+    `.msg` (Outlook's proprietary binary format) is **deliberately unsupported** - the standard library
+    for it, `extract-msg`, is GPL-2.0+, which Argus's Apache-2.0 licensing can't depend on.
+  - **`.odt`** real bug caught in testing: odfpy's `getElementsByType(P)` returns *every* paragraph in the
+    document regardless of nesting - including ones inside a table cell - unlike python-docx's
+    `document.paragraphs` (top-level only). A naive top-level-paragraph loop plus a separate table loop
+    would double-count every table cell's text (and its match count). Fixed by identifying every
+    table-cell paragraph up front and excluding those from the top-level pass.
   - **`.xlsx`** reads every cell's *computed* value (`data_only=True` - a formula's result, not its
     source string) across every sheet, space-joined per row, newline-joined between rows.
   - **`.docx`** reads every paragraph's text plus every table cell's text (Word documents routinely carry
@@ -369,17 +385,19 @@ themselves.
         recover correctly, including the previously-impossible adjacent CNIC+NTN case, now covered by
         `test_pdf_recovers_adjacent_wrapped_cnic_and_ntn_with_no_separator` and
         `test_pdf_recovers_cnic_wrapped_right_after_a_digit_ending_name`.
-  - **`.png`** is OCR via Tesseract, through the `pytesseract` wrapper - `pytesseract` only wraps the
-    `tesseract` CLI binary, it isn't an OCR engine itself, so the real engine is installed via `apt-get`
-    in `deploy/api.Dockerfile`, not pip. This is the one connector in the whole codebase that isn't
-    lossless: OCR accuracy depends on image resolution/contrast/font, so a PNG scan finding nothing is
-    weaker evidence of "nothing sensitive here" than the same empty result from a text-layer format.
+  - **`.png`/`.jpg`/`.jpeg`/`.tiff`/`.bmp`** all share one OCR extractor via Tesseract, through the
+    `pytesseract` wrapper - `pytesseract` only wraps the `tesseract` CLI binary, it isn't an OCR engine
+    itself, so the real engine is installed via `apt-get` in `deploy/api.Dockerfile`, not pip. Pillow
+    (already a dependency) opens every one of these formats natively from its own header bytes, not its
+    extension, so nothing here is format-specific beyond the extension→extractor mapping. This is the one
+    family of connectors in the whole codebase that isn't lossless: OCR accuracy depends on image
+    resolution/contrast/font, so an image scan finding nothing is weaker evidence of "nothing sensitive
+    here" than the same empty result from a text-layer format.
   - **Deliberately still unsupported**: `.xls` and `.doc` (the legacy pre-2007 binary Excel/Word formats)
     - both would need an entirely separate library (`xlrd`, and something like `antiword`/`textract` for
     `.doc` - the latter pulls in GPL-licensed tools in places) with its own license/maintenance status to
-    verify, for formats neither app has defaulted to in two decades. Image formats other than `.png`
-    (e.g. `.jpg`) aren't wired up either - not a licensing concern like the legacy formats, just not asked
-    for yet.
+    verify, for formats neither app has defaulted to in two decades. `.msg` is unsupported for the same
+    GPL-dependency reason - see above.
 - **`db.py`, `mysql_db.py`, `mssql_db.py`, `oracle_db.py`, `mongo_db.py`, `db_dispatch.py`** — five
   database engines behind one dispatcher, chosen by the DSN's scheme.
   - `validate_identifier(name)` (in `db.py`, reused by every engine module) — the actual SQL-injection
@@ -470,6 +488,37 @@ themselves.
     `LOCAL_SCAN_ROOT` configuration at all. Same skip-not-abort behavior and return shape as `scan_folder`
     otherwise; noise entries (`.git`, `node_modules`, ...) are dropped before `max_files` is applied, same
     as `list_files`'s directory pruning.
+- **`archive.py`** — scans every file inside an uploaded `.zip`/`.tar`/`.tar.gz`/`.tgz`/`.gz`/`.7z`, same
+  skip-not-abort shape and `metadata["path"]` tagging as `folder.py`'s `scan_uploaded_files`. Everything
+  stays in memory (nothing is ever written to a real filesystem, unlike `folder.py`'s genuine
+  path-escape risk), so the real threat model here is a **decompression bomb**, not a path traversal.
+  - Two independent caps, both configurable per call: `max_member_bytes` (one member's own uncompressed
+    size, default 20MB, same as `folder.py`'s per-file cap) and `max_total_bytes` (the *sum* of every
+    member's real size across the whole archive, default 200MB) — a thousand 19MB members would each pass
+    the first cap individually while still exhausting memory if nothing capped the aggregate.
+  - For `.zip`/`.tar` (via the stdlib `zipfile`/`tarfile`), a member's declared uncompressed size in its
+    own header is **not trusted alone** — `_read_capped` actually reads at most `max_member_bytes + 1`
+    bytes from a streaming file-like object and rejects anything that has more, since a crafted entry's
+    header can under-report its own size. **`.7z` has this same gap left open**, undocumented nowhere else
+    but here: py7zr has no in-memory streaming-read API at all (`.extract()`/`.extractall()` only write to
+    a real path — accepted members are extracted into a throwaway `tempfile.TemporaryDirectory()`, same
+    reasoning as `.mbox`'s temp file in `file.py`, then read back and the directory removed), so a `.7z`
+    member is trusted at its declared size; `max_total_bytes` is what still bounds the aggregate
+    regardless of what any one `.7z` member's header claims.
+  - **Nested archives are not recursed into** — not a coded special case, it falls out of the
+    architecture: `scan_archive` only ever calls `file_connector.extract_text` on a member's bytes, which
+    has no idea archives exist and simply reports an inner `.zip`/`.7z`/etc. as an unsupported type, the
+    same as any other unhandled format. This bounds a maliciously nested archive's blast radius without
+    needing a recursion-depth counter.
+  - A bare `.gz` (a single compressed file, not a tarball) has exactly one member and no name of its own —
+    the inner name is derived by stripping the outer `.gz` (`"notes.txt.gz"` → `"notes.txt"`) so
+    `extract_text` can dispatch on the real inner format. `.tar.gz`/`.tgz` are **not** bare `.gz` — a
+    gzip-compressed tarball is a tar archive first and foremost, matched by `tarfile`'s own `mode="r:*"`
+    (which auto-detects gzip/bz2/xz compression from the content itself, not the filename).
+  - `py7zr` is LGPL-2.1 — a deliberate, considered exception to every other dependency here being
+    permissive (MIT/BSD/Apache), since LGPL's "fine to *use* a library, not fine to relicense it" split is
+    the textbook safe case for a Python `import`, not a static link. Confirmed via live license lookup
+    before adding, same diligence as `striprtf`/`odfpy` above.
 
 ## Policy engine (`engine/policy/`)
 
@@ -544,6 +593,7 @@ except `GET /health` also requires the `X-API-Key` header when the deployment ha
 | `POST /scan/s3/prefix/async` | `{"bucket", "prefix"?, "max_objects"?}` (default `""`/500, cap 5000) | **Async only** — enqueues `scan_s3_prefix_task` and records the submission; no sync equivalent exists |
 | `POST /scan/folder/async` | `{"path"?, "max_files"?}` (default `""`/500, cap 5000) | **Async only** — 400 unless `LOCAL_SCAN_ROOT` is configured (see `engine/connectors/folder.py`); `path` is relative to it, `""` = the whole root. Enqueues `scan_folder_task` and records the submission; no sync equivalent exists |
 | `POST /scan/folder-upload/async` | multipart file list (`files`) + `?policy=&max_files=` (default 500, cap 5000) | **Async only** — the browser-upload alternative to `/scan/folder/async`: no `LOCAL_SCAN_ROOT` needed, since the caller's own `<input webkitdirectory>` selection sends the files directly. Each part's filename carries its relative path (e.g. `customers/a.txt`, via the browser's own `webkitRelativePath`); total upload capped at 100MB, checked incrementally as parts are read. Enqueues `scan_folder_upload_task` and records the submission; no sync equivalent exists |
+| `POST /scan/archive/async` | multipart file (`file`) + `?policy=&max_files=` (default 500, cap 5000) | **Async only** — scans every member of an uploaded `.zip`/`.tar`/`.tar.gz`/`.tgz`/`.gz`/`.7z` (see `engine/connectors/archive.py`'s decompression-bomb caps). The archive's own compressed size is capped at 50MB before it's even opened; the format itself is validated synchronously (fast 400 for an unrecognized extension, same reasoning as `/scan/db/async`'s identifier check) before enqueueing. Enqueues `scan_archive_task` and records the submission; no sync equivalent exists |
 | `GET /jobs` | `?limit=50` (capped at 200) | Every submitted job, newest first, each merged with its live Celery status; see [Job tracking](#job-tracking-apijobspy) |
 | `GET /jobs/{job_id}` | — | Polls a Celery `AsyncResult`: `{"job_id", "status", "result"}` |
 | `POST /jobs/{job_id}/retry` | — | Re-enqueues a failed job's original request; `s3`/`s3_prefix` only — see [Job retry](#job-retry) |

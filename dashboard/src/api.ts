@@ -199,6 +199,19 @@ export function submitFolderUploadScan(files: File[], maxFiles: number | undefin
   })
 }
 
+// Scans every file inside an uploaded archive (.zip/.tar/.tar.gz/.tgz/.gz/.7z)
+// - a single-file upload, unlike submitFolderUploadScan's multi-file one.
+export function submitArchiveScan(file: File, maxFiles: number | undefined, policy: string): Promise<JobRef> {
+  const formData = new FormData()
+  formData.append('file', file)
+  const params = new URLSearchParams({ policy })
+  if (maxFiles) params.set('max_files', String(maxFiles))
+  return request<JobRef>(`/scan/archive/async?${params.toString()}`, {
+    method: 'POST',
+    body: formData,
+  })
+}
+
 export function getJob(jobId: string): Promise<JobStatusResult> {
   return request<JobStatusResult>(`/jobs/${encodeURIComponent(jobId)}`)
 }

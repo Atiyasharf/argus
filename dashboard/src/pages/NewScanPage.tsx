@@ -8,6 +8,7 @@ import {
   submitDbScanAsync,
   submitFileScan,
   submitFileScanAsync,
+  submitArchiveScan,
   submitFolderScan,
   submitFolderUploadScan,
   submitS3PrefixScan,
@@ -19,9 +20,9 @@ import type { ScanResult, SkippedObject } from '../types'
 import ScanReportView from '../components/ScanReportView'
 import { usePolicyOptions } from '../hooks/usePolicyOptions'
 
-type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix' | 'folder' | 'folderupload'
+type Mode = 'text' | 'file' | 'db' | 'dbdiscover' | 's3' | 's3prefix' | 'folder' | 'folderupload' | 'archive'
 
-const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix', 'folder', 'folderupload']
+const MODES: Mode[] = ['text', 'file', 'db', 'dbdiscover', 's3', 's3prefix', 'folder', 'folderupload', 'archive']
 
 const MODE_LABELS: Record<Mode, string> = {
   text: 'Text',
@@ -32,12 +33,13 @@ const MODE_LABELS: Record<Mode, string> = {
   s3prefix: 'S3 Prefix',
   folder: 'Folder',
   folderupload: 'Upload Folder',
+  archive: 'Archive',
 }
 
-// dbdiscover/s3prefix/folder/folderupload have no sync endpoint at all -
-// listing+scanning an unknown number of tables/objects/files is exactly the
-// kind of work the job queue exists for - so all four are always async and
-// have no "run in background" toggle to show.
+// dbdiscover/s3prefix/folder/folderupload/archive have no sync endpoint at
+// all - listing+scanning an unknown number of tables/objects/files/archive
+// members is exactly the kind of work the job queue exists for - so all
+// five are always async and have no "run in background" toggle to show.
 const ASYNC_CAPABLE: Mode[] = ['file', 'db', 's3']
 
 const JOB_POLL_INTERVAL_MS = 800
@@ -140,6 +142,9 @@ export default function NewScanPage() {
   const [folderUploadFiles, setFolderUploadFiles] = useState<File[]>([])
   const [folderUploadMaxFiles, setFolderUploadMaxFiles] = useState('')
 
+  const [archiveFile, setArchiveFile] = useState<File | null>(null)
+  const [archiveMaxFiles, setArchiveMaxFiles] = useState('')
+
   const [submitting, setSubmitting] = useState(false)
   const [jobStatus, setJobStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -160,7 +165,9 @@ export default function NewScanPage() {
                 ? true // no required field - an empty path means "the whole configured root"
                 : mode === 'folderupload'
                   ? folderUploadFiles.length > 0
-                  : bucket.trim().length > 0
+                  : mode === 'archive'
+                    ? archiveFile !== null
+                    : bucket.trim().length > 0
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -199,6 +206,13 @@ export default function NewScanPage() {
         const { job_id } = await submitFolderUploadScan(
           folderUploadFiles,
           folderUploadMaxFiles.trim() ? Number(folderUploadMaxFiles) : undefined,
+          policy,
+        )
+        setResult(await waitForJob(job_id, setJobStatus))
+      } else if (mode === 'archive') {
+        const { job_id } = await submitArchiveScan(
+          archiveFile!,
+          archiveMaxFiles.trim() ? Number(archiveMaxFiles) : undefined,
           policy,
         )
         setResult(await waitForJob(job_id, setJobStatus))
@@ -524,6 +538,37 @@ export default function NewScanPage() {
           </div>
         )}
 
+        {mode === 'archive' && (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-[var(--ink-faint)]">
+              Always runs in the background. Every file inside the archive is scanned on its own, mixed file
+              types included — a nested archive inside this one is reported as unsupported, not recursed
+              into. Supports .zip, .tar, .tar.gz/.tgz, .gz, and .7z.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Archive">
+                <input
+                  type="file"
+                  accept=".zip,.tar,.gz,.tgz,.7z"
+                  onChange={(e) => setArchiveFile(e.target.files?.[0] ?? null)}
+                  className="text-sm text-[var(--ink-muted)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent-soft)] file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-[var(--accent-ink)]"
+                />
+              </Field>
+              <Field label="Max files (optional, cap 5000)">
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={archiveMaxFiles}
+                  onChange={(e) => setArchiveMaxFiles(e.target.value)}
+                  placeholder="500"
+                  className={inputClass}
+                />
+              </Field>
+            </div>
+          </div>
+        )}
+
         <button
           type="submit"
           disabled={!canSubmit || submitting}
@@ -561,7 +606,12 @@ export default function NewScanPage() {
                       : mode
             }
             mode={
-              mode === 's3prefix' || mode === 'dbdiscover' || mode === 'folder' || mode === 'folderupload' || runAsync
+              mode === 's3prefix' ||
+              mode === 'dbdiscover' ||
+              mode === 'folder' ||
+              mode === 'folderupload' ||
+              mode === 'archive' ||
+              runAsync
                 ? 'async'
                 : 'sync'
             }
