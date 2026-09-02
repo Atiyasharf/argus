@@ -139,3 +139,27 @@ def require_role(role: str):
         return claims
 
     return _dependency
+
+
+async def get_optional_principal(
+    key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(_bearer_scheme),
+) -> Optional[dict]:
+    """Best-effort identity for endpoints any authenticated caller can use
+    (unlike require_role, which gates on a specific role) - the actual access
+    gate is still require_api_key, applied alongside this as its own
+    dependency; this only ever contributes a 'who' to record, never a 401/403
+    of its own. Returns Keycloak claims (has 'email') when a valid bearer
+    token is present, `{"integration": name}` for an integration key, or None
+    when authenticated via the shared API key or not at all - same three
+    shapes require_role's caller already handles for scan_history.triggered_by."""
+    if bearer is not None:
+        try:
+            return decode_keycloak_token(bearer.credentials)
+        except InvalidToken:
+            pass
+    if key:
+        integration_name = await integrations.resolve_key(key)
+        if integration_name:
+            return {"integration": integration_name}
+    return None
