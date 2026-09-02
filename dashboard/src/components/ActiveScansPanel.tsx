@@ -16,33 +16,27 @@ function summarizeSource(job: JobSummary): string {
 
 // Only rendered when there's something worth surfacing - an empty "all
 // clear" card would just be noise above the recent-activity section that
-// already covers the steady-state case.
+// already covers the steady-state case. `scheduledNotifications` here should
+// only ever be *seen* ones (see ScheduledScanBanner, which owns the unseen,
+// prominent-banner presentation) - once a scheduled-scan completion has been
+// viewed or dismissed, it belongs here instead: one more plain row alongside
+// any other in-progress/failed job, not specially highlighted anymore.
 export default function ActiveScansPanel({
   jobs,
   scheduledNotifications = [],
-  onNotificationSeen,
 }: {
   jobs: JobSummary[]
   scheduledNotifications?: ScheduledScanNotification[]
-  onNotificationSeen?: (jobId: string) => void
 }) {
   const active = jobs.filter((j) => ACTIVE_STATUSES.has(j.status))
   const failed = jobs.filter((j) => j.status === 'failure' || j.result?.error)
-  const unseenCount = scheduledNotifications.filter((n) => !n.seen).length
 
   if (active.length === 0 && failed.length === 0 && scheduledNotifications.length === 0) return null
 
   return (
     <section className="flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-sm">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h2 className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">Active scans</h2>
-          {unseenCount > 0 && (
-            <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-semibold text-white tabular-nums">
-              {unseenCount}
-            </span>
-          )}
-        </div>
+        <h2 className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">Active scans</h2>
         <Link to="/jobs" className="text-xs font-medium text-[var(--accent-ink)] hover:underline">
           View all jobs →
         </Link>
@@ -78,21 +72,15 @@ export default function ActiveScansPanel({
         {scheduledNotifications.map((n) => (
           <div
             key={n.jobId}
-            className={`flex items-center gap-3 rounded-lg border px-3.5 py-2.5 text-sm ${
-              n.seen ? 'border-[var(--border)]' : 'border-[var(--accent)] bg-[var(--accent-soft)]'
-            }`}
+            className="flex items-center gap-3 rounded-lg border border-[var(--border)] px-3.5 py-2.5 text-sm"
           >
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: 'var(--accent)' }} />
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: 'var(--ink-faint)' }} />
             <span className="flex-1 truncate text-[var(--ink-muted)]">
               Scheduled scan on <span className="font-medium text-[var(--ink)]">{n.source}</span> completed{' '}
               {formatRelativeTime(n.completedAt)}
             </span>
             <SensitivityBadge tier={n.classification} />
-            <Link
-              to={`/scans/${n.jobId}`}
-              onClick={() => onNotificationSeen?.(n.jobId)}
-              className="shrink-0 text-xs font-medium text-[var(--accent-ink)] hover:underline"
-            >
+            <Link to={`/scans/${n.jobId}`} className="shrink-0 text-xs font-medium text-[var(--accent-ink)] hover:underline">
               View results →
             </Link>
           </div>
