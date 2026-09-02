@@ -2,6 +2,7 @@ import type {
   CustomPattern,
   CustomPolicy,
   DataMapEntry,
+  FalsePositive,
   Integration,
   IntegrationCreated,
   JobStatusResult,
@@ -251,6 +252,20 @@ export function getDataMap(limit = 200): Promise<DataMapEntry[]> {
 
 export function deleteScan(id: string): Promise<{ deleted: boolean; id: string }> {
   return request<{ deleted: boolean; id: string }>(`/scans/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function flagFalsePositive(scanId: string, matchIndex: number): Promise<FalsePositive> {
+  return request<FalsePositive>('/false-positives', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scan_id: scanId, match_index: matchIndex }),
+  })
+}
+
+export function listFalsePositives(limit = 50): Promise<FalsePositive[]> {
+  return request<{ false_positives: FalsePositive[] }>(`/false-positives?limit=${limit}`).then(
+    (body) => body.false_positives,
+  )
 }
 
 export function listPatterns(): Promise<CustomPattern[]> {

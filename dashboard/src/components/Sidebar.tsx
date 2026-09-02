@@ -9,6 +9,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/scan', label: 'New scan' },
   { to: '/jobs', label: 'Jobs' },
   { to: '/scans', label: 'History' },
+  { to: '/false-positives', label: 'False Positives' },
   { to: '/reports', label: 'Reports' },
   { to: '/data-map', label: 'Data Map' },
   { to: '/schedules', label: 'Scheduled scans' },

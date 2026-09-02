@@ -95,7 +95,7 @@ export default function ScanReportView({
         <p className="mb-2 text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
           Matches ({total})
         </p>
-        <MatchesTable matches={matches} />
+        <MatchesTable matches={matches} scanId={id} />
       </div>
     </div>
   )

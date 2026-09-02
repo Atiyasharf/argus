@@ -9,8 +9,8 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from api import backup, custom_patterns, custom_policies, history, integrations, jobs, schedules
-from api.auth import require_api_key, require_role
+from api import backup, custom_patterns, custom_policies, false_positives, history, integrations, jobs, schedules
+from api.auth import get_optional_principal, require_api_key, require_role
 from api.config import LOCAL_SCAN_ROOT, S3_ENDPOINT_URL, S3_REGION_NAME
 from api.custom_patterns import InvalidCustomPattern
 from api.custom_policies import InvalidCustomPolicy
@@ -352,6 +352,28 @@ class CustomPolicyListResponse(BaseModel):
 
 class DetectorTypesResponse(BaseModel):
     detector_types: List[str]
+
+
+class FalsePositiveCreateRequest(BaseModel):
+    scan_id: str
+    # Position within that scan's `matches` array (see history.ScanHistoryDetail)
+    # - the only stable way to name "this specific match", since matches have
+    # no id of their own.
+    match_index: int = Field(ge=0)
+
+
+class FalsePositiveResponse(BaseModel):
+    id: str
+    scan_id: str
+    match_index: int
+    detector_type: str
+    confidence: str
+    flagged_by: Optional[str] = None
+    created_at: str
+
+
+class FalsePositiveListResponse(BaseModel):
+    false_positives: List[FalsePositiveResponse]
 
 
 def _classify(
@@ -868,6 +890,55 @@ async def delete_scan_history(scan_id: str) -> dict:
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No scan found with id {scan_id!r}")
     return {"deleted": True, "id": scan_id}
+
+
+@app.post("/false-positives", response_model=FalsePositiveResponse, dependencies=[Depends(require_api_key)])
+async def create_false_positive(
+    request: FalsePositiveCreateRequest,
+    principal: Optional[dict] = Depends(get_optional_principal),
+) -> FalsePositiveResponse:
+    try:
+        uuid.UUID(request.scan_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid scan id: {request.scan_id!r}")
+
+    scan = await history.get_scan(request.scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404, detail=f"No scan found with id {request.scan_id!r}")
+
+    matches = scan["matches"]
+    if request.match_index >= len(matches):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Scan {request.scan_id!r} has no match at index {request.match_index}",
+        )
+    match = matches[request.match_index]
+
+    # Same derivation as POST /scan's triggered_by - email for a Keycloak
+    # login, the integration's name for an integration key, "api-key" for the
+    # shared key (or no bearer/integration credential at all).
+    if principal and principal.get("email"):
+        flagged_by = principal["email"]
+    elif principal and principal.get("integration"):
+        flagged_by = principal["integration"]
+    else:
+        flagged_by = "api-key"
+
+    row = await false_positives.create_false_positive(
+        scan_id=request.scan_id,
+        match_index=request.match_index,
+        detector_type=match["type"],
+        confidence=match["confidence"],
+        flagged_by=flagged_by,
+    )
+    return FalsePositiveResponse(**row)
+
+
+@app.get("/false-positives", response_model=FalsePositiveListResponse, dependencies=[Depends(require_api_key)])
+async def list_false_positives(limit: int = 50) -> FalsePositiveListResponse:
+    limit = max(1, min(limit, 200))
+    rows = await false_positives.list_false_positives(limit=limit)
+    return FalsePositiveListResponse(false_positives=[FalsePositiveResponse(**row) for row in rows])
 
 
 @app.post("/patterns", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])

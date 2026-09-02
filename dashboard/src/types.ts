@@ -217,6 +217,20 @@ export interface IntegrationCreated extends Integration {
  * on the Jobs/History pages for the actual outcome. */
 export type ScheduleScanType = 'db' | 'db_discover' | 's3' | 's3_prefix' | 'file' | 'folder'
 
+/** A match flagged as a false positive (POST /false-positives) - structural
+ * metadata only, same "no raw value" rule as HistoryMatch above. `match_index`
+ * is the flagged match's position within its scan's `matches` array - the
+ * only stable way to name a specific match, since matches carry no id. */
+export interface FalsePositive {
+  id: string
+  scan_id: string
+  match_index: number
+  detector_type: string
+  confidence: Confidence
+  flagged_by: string | null
+  created_at: string
+}
+
 export interface ScheduledScan {
   id: string
   scan_type: ScheduleScanType
