@@ -1,11 +1,13 @@
 import asyncio
+import base64
 import uuid
 
 from cryptography.fernet import Fernet
 
-from api import config, crypto, jobs, schedules, tasks
+from api import config, crypto, history, jobs, schedules, tasks
 from api.db import get_pool
 from api.schedules import InvalidSchedule
+from api.tasks import scan_file_task
 from api.tests.test_jobs import requires_db
 from api.tests.test_jobs_endpoint import requires_redis
 from api.tests.test_scan_db import TEST_DSN
@@ -348,6 +350,74 @@ def test_poll_scheduled_scans_enqueues_a_db_discover_job(monkeypatch):
             assert job_row is not None
             assert job_row["scan_type"] == "db_discover"
             assert job_row["source"] == {"max_tables": 50}
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_test())
+
+
+@requires_db
+def test_completed_scheduled_scan_is_visible_via_last_job_id():
+    # This is the data contract the dashboard's Home page "Active scans"
+    # panel relies on for its scheduled-scan notifications (see
+    # dashboard/src/hooks/useScheduledScanNotifications.ts): once a
+    # schedule's last_job_id shows up in scan_history, that run has actually
+    # finished (not just been enqueued - last_run_status alone only reflects
+    # the enqueue), and the classification the notification shows is ready.
+    # Runs the scan task synchronously with an explicit task_id, like
+    # api/tests/test_tasks.py, instead of going through the real Celery
+    # broker (@requires_redis) - the thing under test is the schedule <->
+    # scan_history join, not the queue itself. scan_file_task.apply() must be
+    # called outside of any _run()-wrapped coroutine: internally it drives
+    # its own persistent loop (api/tasks.py's _run_coro) via
+    # run_until_complete, which asyncio refuses while *any* loop - even a
+    # different one - is already running on this thread, exactly the
+    # situation an outer asyncio.run() would create.
+    async def _claim():
+        created = await schedules.create_schedule(
+            "file", "default", 5, {}, file_content=b"My CNIC is 42101-1234567-1.", filename="notes.txt"
+        )
+        await _force_due(created["id"])
+        claimed = await schedules.claim_schedule(created["id"])
+        assert claimed is not None
+        return created, claimed
+
+    created, claimed = _run(_claim())
+
+    content_b64 = base64.b64encode(claimed["file_content"]).decode("ascii")
+    task_id = str(uuid.uuid4())
+    scan_file_task.apply(task_id=task_id, args=(claimed["filename"], content_b64, claimed["policy"])).get()
+
+    async def _verify():
+        try:
+            await jobs.record_job(task_id, "file", claimed["policy"], source={"filename": claimed["filename"]})
+            await schedules.mark_run_result(created["id"], "enqueued", None, task_id)
+
+            refreshed = await schedules.get_schedule(created["id"])
+            assert refreshed["last_job_id"] == task_id
+            assert refreshed["last_run_status"] == "enqueued"
+
+            scan_row = await history.get_scan(task_id)
+            assert scan_row is not None
+            assert scan_row["scan_type"] == "file"
+            assert scan_row["classification"] == "restricted"
+        finally:
+            await schedules.delete_schedule(created["id"])
+
+    _run(_verify())
+
+
+@requires_db
+def test_schedule_with_no_completed_run_yet_has_no_matching_scan_history_row():
+    # The flip side of the test above - a schedule that's never fired (or
+    # whose enqueue failed) has no last_job_id to look up at all, so the
+    # notification hook has nothing to show for it. Confirms the "not
+    # resolved yet" case the hook treats as "skip this round" is exactly
+    # what a fresh schedule looks like, not a bug in the lookup itself.
+    async def _test():
+        created = await schedules.create_schedule("s3", "default", 60, {"bucket": "b", "key": "k"})
+        try:
+            assert created["last_job_id"] is None
         finally:
             await schedules.delete_schedule(created["id"])
 
