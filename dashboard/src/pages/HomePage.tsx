@@ -5,6 +5,7 @@ import { POLICIES, type ScanHistorySummary, type ScanStats, type Sensitivity } f
 import SensitivityBadge from '../components/SensitivityBadge'
 import SensitivityMix from '../components/SensitivityMix'
 import ActiveScansPanel from '../components/ActiveScansPanel'
+import ScheduledScanBanner from '../components/ScheduledScanBanner'
 import { ACTIVE_STATUSES, useJobs } from '../hooks/useJobs'
 import { useScheduledScanNotifications } from '../hooks/useScheduledScanNotifications'
 
@@ -144,12 +145,19 @@ export default function HomePage() {
   const recent = scans?.slice(0, 6) ?? []
   const { jobs } = useJobs(50)
   const { notifications: scheduledNotifications, markSeen } = useScheduledScanNotifications(5)
+  const unseenScheduled = (scheduledNotifications ?? []).filter((n) => !n.seen)
+  const seenScheduled = (scheduledNotifications ?? []).filter((n) => n.seen)
   const hasJobsPanel =
     (jobs ?? []).some((j) => ACTIVE_STATUSES.has(j.status) || j.status === 'failure' || j.result?.error) ||
-    (scheduledNotifications ?? []).length > 0
+    seenScheduled.length > 0
 
   return (
     <div className="flex flex-col gap-8">
+      {/* Above everything, including the loading skeleton below - a completed
+          scheduled scan needs to be the first thing noticed on landing here,
+          not buried inside a panel that might not even be visible yet. */}
+      <ScheduledScanBanner notifications={unseenScheduled} onDismiss={markSeen} />
+
       <section className="flex flex-wrap items-end justify-between gap-5">
         <div className="flex max-w-xl flex-col gap-2">
           <span className={eyebrow}>Overview</span>
@@ -249,13 +257,7 @@ export default function HomePage() {
           )}
 
           <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
-            {hasJobsPanel && (
-              <ActiveScansPanel
-                jobs={jobs ?? []}
-                scheduledNotifications={scheduledNotifications ?? []}
-                onNotificationSeen={markSeen}
-              />
-            )}
+            {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} scheduledNotifications={seenScheduled} />}
 
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
