@@ -6,6 +6,7 @@ import SensitivityBadge from '../components/SensitivityBadge'
 import SensitivityMix from '../components/SensitivityMix'
 import ActiveScansPanel from '../components/ActiveScansPanel'
 import { ACTIVE_STATUSES, useJobs } from '../hooks/useJobs'
+import { useScheduledScanNotifications } from '../hooks/useScheduledScanNotifications'
 
 const TIERS: Sensitivity[] = ['restricted', 'confidential', 'internal', 'public']
 
@@ -142,7 +143,10 @@ export default function HomePage() {
   )
   const recent = scans?.slice(0, 6) ?? []
   const { jobs } = useJobs(50)
-  const hasJobsPanel = (jobs ?? []).some((j) => ACTIVE_STATUSES.has(j.status) || j.status === 'failure' || j.result?.error)
+  const { notifications: scheduledNotifications, markSeen } = useScheduledScanNotifications(5)
+  const hasJobsPanel =
+    (jobs ?? []).some((j) => ACTIVE_STATUSES.has(j.status) || j.status === 'failure' || j.result?.error) ||
+    (scheduledNotifications ?? []).length > 0
 
   return (
     <div className="flex flex-col gap-8">
@@ -245,7 +249,13 @@ export default function HomePage() {
           )}
 
           <div className={`grid grid-cols-1 items-start gap-5 ${hasJobsPanel ? 'lg:grid-cols-2' : ''}`}>
-            {hasJobsPanel && <ActiveScansPanel jobs={jobs ?? []} />}
+            {hasJobsPanel && (
+              <ActiveScansPanel
+                jobs={jobs ?? []}
+                scheduledNotifications={scheduledNotifications ?? []}
+                onNotificationSeen={markSeen}
+              />
+            )}
 
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
