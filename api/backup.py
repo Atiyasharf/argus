@@ -1,7 +1,7 @@
 import asyncio
 import gzip
 from datetime import datetime, timezone
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from api import custom_patterns, custom_policies, history, integrations, schedules
 from api.config import DATABASE_URL
@@ -91,3 +91,82 @@ async def export_database_dump() -> bytes:
     if proc.returncode != 0:
         raise DatabaseBackupError(f"pg_dump failed: {stderr.decode(errors='replace').strip()}")
     return gzip.compress(stdout)
+
+
+async def _import_patterns(items: Any) -> Dict[str, Any]:
+    if not isinstance(items, list):
+        return {"created": 0, "skipped": 0, "errors": ["custom_patterns is missing or not a list - skipped"]}
+
+    existing_names = {row["name"] for row in await custom_patterns.list_patterns()}
+    created = skipped = 0
+    errors: List[str] = []
+    for item in items:
+        try:
+            name = str(item["name"]).strip().upper()
+        except (KeyError, TypeError):
+            errors.append("a pattern entry is missing its name - skipped")
+            continue
+        if name in existing_names:
+            skipped += 1
+            continue
+        try:
+            row = await custom_patterns.create_pattern(item["name"], item["pattern"], item["tier"])
+        except (custom_patterns.InvalidCustomPattern, KeyError) as exc:
+            errors.append(f"{name}: {exc}")
+            continue
+        # A backed-up pattern that was disabled should come back disabled too -
+        # create_pattern always makes a new one enabled, matching a normal
+        # from-scratch creation, so this is the one field worth reconciling
+        # after the fact rather than losing silently.
+        if item.get("enabled") is False:
+            await custom_patterns.update_pattern(row["id"], enabled=False)
+        created += 1
+        existing_names.add(name)
+    return {"created": created, "skipped": skipped, "errors": errors}
+
+
+async def _import_policies(items: Any) -> Dict[str, Any]:
+    if not isinstance(items, list):
+        return {"created": 0, "skipped": 0, "errors": ["custom_policies is missing or not a list - skipped"]}
+
+    existing_names = {row["name"] for row in await custom_policies.list_policies()}
+    created = skipped = 0
+    errors: List[str] = []
+    for item in items:
+        try:
+            name = str(item["name"]).strip()
+        except (KeyError, TypeError):
+            errors.append("a policy entry is missing its name - skipped")
+            continue
+        if name in existing_names:
+            skipped += 1
+            continue
+        try:
+            await custom_policies.create_policy(item["name"], item["tiers"])
+        except (custom_policies.InvalidCustomPolicy, KeyError) as exc:
+            errors.append(f"{name}: {exc}")
+            continue
+        created += 1
+        existing_names.add(name)
+    return {"created": created, "skipped": skipped, "errors": errors}
+
+
+async def import_backup(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Restores custom patterns and custom policies from a JSON backup
+    (export_backup's own output, any scope that included them). Additive and
+    idempotent by name, never overwrites - an entry whose name already
+    exists here is counted as `skipped`, not replaced, so restoring the same
+    backup twice (or onto a deployment that already has some of these) is
+    always safe to re-run.
+
+    Deliberately does not restore scans, schedules, or integrations:
+    scan_history is an audit trail, not configuration to replay back in;
+    schedules/integrations lose their real secrets (DSN, API key) on export
+    (see export_backup above) and would come back broken - re-entering those
+    by hand is the only correct path, restoring the row itself would just be
+    a dead entry that looks configured but isn't.
+    """
+    return {
+        "patterns": await _import_patterns(data.get("custom_patterns")),
+        "policies": await _import_policies(data.get("custom_policies")),
+    }

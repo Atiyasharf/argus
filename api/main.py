@@ -376,6 +376,17 @@ class FalsePositiveListResponse(BaseModel):
     false_positives: List[FalsePositiveResponse]
 
 
+class RestoreItemResult(BaseModel):
+    created: int
+    skipped: int
+    errors: List[str]
+
+
+class RestoreBackupResponse(BaseModel):
+    patterns: RestoreItemResult
+    policies: RestoreItemResult
+
+
 def _classify(
     matches: Sequence[Match], policy: str = "default", custom_tiers: Optional[Dict[str, Tier]] = None
 ) -> Tuple[List[Tier], Tier]:
@@ -1211,6 +1222,25 @@ async def download_backup(scope: str = "all") -> Response:
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# Restores only custom_patterns/custom_policies from a GET /backup JSON file -
+# see api/backup.py's import_backup for why scans/schedules/integrations are
+# deliberately left out. Admin-only, same as the download side - uploading a
+# batch of new detectors/policies is exactly as sensitive as authoring them
+# by hand one at a time through POST /patterns and POST /policies.
+@app.post("/backup/restore", response_model=RestoreBackupResponse, dependencies=[Depends(require_role("admin"))])
+async def restore_backup(file: UploadFile = File(...)) -> RestoreBackupResponse:
+    content = await file.read()
+    try:
+        data = json.loads(content)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Not a valid backup file: {exc}")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Not a valid backup file: expected a JSON object")
+
+    result = await backup.import_backup(data)
+    return RestoreBackupResponse(**result)
 
 
 # Separate from GET /backup above - a real pg_dump is a fundamentally
