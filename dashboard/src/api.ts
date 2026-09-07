@@ -1,4 +1,5 @@
 import type {
+  AuditLogEntry,
   CustomPattern,
   CustomPolicy,
   DataMapEntry,
@@ -266,6 +267,10 @@ export function listFalsePositives(limit = 50): Promise<FalsePositive[]> {
   return request<{ false_positives: FalsePositive[] }>(`/false-positives?limit=${limit}`).then(
     (body) => body.false_positives,
   )
+}
+
+export function listAuditLog(limit = 50): Promise<AuditLogEntry[]> {
+  return request<{ entries: AuditLogEntry[] }>(`/audit-log?limit=${limit}`).then((body) => body.entries)
 }
 
 export function listPatterns(): Promise<CustomPattern[]> {
