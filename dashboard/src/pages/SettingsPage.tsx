@@ -1,6 +1,15 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useOutletContext } from 'react-router'
-import { ApiError, downloadBackup, downloadDatabaseBackup, getApiKey, setApiKey, type BackupScope } from '../api'
+import {
+  ApiError,
+  downloadBackup,
+  downloadDatabaseBackup,
+  getApiKey,
+  restoreBackup,
+  setApiKey,
+  type BackupScope,
+  type RestoreBackupResult,
+} from '../api'
 import { getIdleTimeoutMinutes, setIdleTimeoutMinutes, IDLE_TIMEOUT_OPTIONS_MINUTES } from '../hooks/useIdleLogout'
 import { useTheme } from '../hooks/useTheme'
 import type { AuthContext } from '../App'
@@ -27,6 +36,10 @@ export default function SettingsPage() {
   const [theme, setTheme] = useTheme()
   const [downloading, setDownloading] = useState<BackupKind | null>(null)
   const [backupError, setBackupError] = useState<string | null>(null)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreError, setRestoreError] = useState<string | null>(null)
+  const [restoreResult, setRestoreResult] = useState<RestoreBackupResult | null>(null)
+  const restoreFileInputRef = useRef<HTMLInputElement>(null)
 
   function handleApiKeyChange(e: React.ChangeEvent<HTMLInputElement>) {
     setApiKeyState(e.target.value)
@@ -51,6 +64,22 @@ export default function SettingsPage() {
       setBackupError(err instanceof ApiError ? err.message : 'Could not generate the backup.')
     } finally {
       setDownloading(null)
+    }
+  }
+
+  async function handleRestoreFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = '' // allow re-selecting the same file after a retry
+    if (!file) return
+    setRestoring(true)
+    setRestoreError(null)
+    setRestoreResult(null)
+    try {
+      setRestoreResult(await restoreBackup(file))
+    } catch (err) {
+      setRestoreError(err instanceof ApiError ? err.message : 'Could not restore from this backup.')
+    } finally {
+      setRestoring(false)
     }
   }
 
@@ -167,6 +196,53 @@ export default function SettingsPage() {
             ))}
           </div>
           {backupError && <p className="text-xs text-[var(--tier-restricted)]">{backupError}</p>}
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className={cardClass}>
+          <span className={labelClass}>Restore</span>
+          <p className="text-xs text-[var(--ink-faint)]">
+            Upload a JSON backup to restore custom patterns and custom policies. Additive only — an entry
+            whose name already exists here is skipped, never overwritten, so this is always safe to re-run.
+            Scans, schedules, and integrations aren't part of this (schedules/integrations lose their real
+            secrets on export, and scan history is an audit trail, not something to replay back in).
+          </p>
+          <div>
+            <input
+              ref={restoreFileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleRestoreFileSelected}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => restoreFileInputRef.current?.click()}
+              disabled={restoring}
+              className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs font-semibold text-[var(--ink)] transition-colors hover:bg-[var(--surface-sunken)] disabled:opacity-50"
+            >
+              {restoring ? 'Restoring…' : 'Upload backup file'}
+            </button>
+          </div>
+          {restoreError && <p className="text-xs text-[var(--tier-restricted)]">{restoreError}</p>}
+          {restoreResult && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-sunken)] px-3 py-2.5 text-xs text-[var(--ink-muted)]">
+              <p>
+                Patterns: <span className="font-semibold text-[var(--ink)]">{restoreResult.patterns.created} created</span>,{' '}
+                {restoreResult.patterns.skipped} already existed
+              </p>
+              <p>
+                Policies: <span className="font-semibold text-[var(--ink)]">{restoreResult.policies.created} created</span>,{' '}
+                {restoreResult.policies.skipped} already existed
+              </p>
+              {[...restoreResult.patterns.errors, ...restoreResult.policies.errors].map((err, i) => (
+                <p key={i} className="text-[var(--tier-restricted)]">
+                  {err}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

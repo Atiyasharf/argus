@@ -455,3 +455,24 @@ export async function downloadDatabaseBackup(): Promise<void> {
   link.click()
   URL.revokeObjectURL(url)
 }
+
+export interface RestoreItemResult {
+  created: number
+  skipped: number
+  errors: string[]
+}
+
+export interface RestoreBackupResult {
+  patterns: RestoreItemResult
+  policies: RestoreItemResult
+}
+
+// Restores only custom patterns/policies from a previously downloaded JSON
+// backup - see api/backup.py's import_backup for why scans/schedules/
+// integrations aren't part of this (audit trail, and secrets that never
+// made it into the export, respectively).
+export function restoreBackup(file: File): Promise<RestoreBackupResult> {
+  const formData = new FormData()
+  formData.append('file', file)
+  return request<RestoreBackupResult>('/backup/restore', { method: 'POST', body: formData })
+}
