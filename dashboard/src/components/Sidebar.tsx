@@ -37,6 +37,7 @@ export default function Sidebar({
         ...NAV_ITEMS,
         { to: '/integrations', label: 'Integrations' },
         { to: '/policies', label: 'Custom Policy' },
+        { to: '/audit-log', label: 'Audit Log' },
         SETTINGS_ITEM,
       ]
     : [...NAV_ITEMS, SETTINGS_ITEM]

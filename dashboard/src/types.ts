@@ -231,6 +231,20 @@ export interface FalsePositive {
   created_at: string
 }
 
+/** GET /audit-log (api/audit.py, admin-only) - one row per admin write
+ * action (pattern/policy/integration create-update-delete, backup download/
+ * restore). `details` is deliberately small context only (a name, a scope,
+ * a count) - never a pattern's regex or a policy's full tier map. */
+export interface AuditLogEntry {
+  id: string
+  action: string
+  resource_type: string
+  resource_id: string | null
+  actor: string | null
+  details: Record<string, unknown>
+  created_at: string
+}
+
 export interface ScheduledScan {
   id: string
   scan_type: ScheduleScanType

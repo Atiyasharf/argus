@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from api import backup, custom_patterns, custom_policies, false_positives, history, integrations, jobs, schedules
+from api import audit, backup, custom_patterns, custom_policies, false_positives, history, integrations, jobs, schedules
 from api.auth import get_optional_principal, require_api_key, require_role
 from api.config import LOCAL_SCAN_ROOT, S3_ENDPOINT_URL, S3_REGION_NAME
 from api.custom_patterns import InvalidCustomPattern
@@ -374,6 +374,32 @@ class FalsePositiveResponse(BaseModel):
 
 class FalsePositiveListResponse(BaseModel):
     false_positives: List[FalsePositiveResponse]
+
+
+class AuditLogEntryResponse(BaseModel):
+    id: str
+    action: str
+    resource_type: str
+    resource_id: Optional[str] = None
+    actor: Optional[str] = None
+    details: Dict[str, Any]
+    created_at: str
+
+
+class AuditLogListResponse(BaseModel):
+    entries: List[AuditLogEntryResponse]
+
+
+def _actor_from_principal(principal: Optional[dict]) -> str:
+    # Same derivation POST /false-positives already uses for flagged_by -
+    # email for a Keycloak login, the integration's name for an integration
+    # key, "api-key" for the shared key (or no bearer/integration credential
+    # at all).
+    if principal and principal.get("email"):
+        return principal["email"]
+    if principal and principal.get("integration"):
+        return principal["integration"]
+    return "api-key"
 
 
 class RestoreItemResult(BaseModel):
@@ -952,12 +978,27 @@ async def list_false_positives(limit: int = 50) -> FalsePositiveListResponse:
     return FalsePositiveListResponse(false_positives=[FalsePositiveResponse(**row) for row in rows])
 
 
+# Admin-only, unlike GET /false-positives - who-did-what across patterns,
+# policies, integrations, and backups is itself admin-level information, not
+# something every authenticated caller should be able to browse.
+@app.get("/audit-log", response_model=AuditLogListResponse, dependencies=[Depends(require_role("admin"))])
+async def list_audit_log(limit: int = 50) -> AuditLogListResponse:
+    limit = max(1, min(limit, 200))
+    rows = await audit.list_actions(limit=limit)
+    return AuditLogListResponse(entries=[AuditLogEntryResponse(**row) for row in rows])
+
+
 @app.post("/patterns", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
-async def create_custom_pattern(request: CustomPatternRequest) -> CustomPatternResponse:
+async def create_custom_pattern(
+    request: CustomPatternRequest, principal: Optional[dict] = Depends(get_optional_principal)
+) -> CustomPatternResponse:
     try:
         row = await custom_patterns.create_pattern(request.name, request.pattern, request.tier)
     except InvalidCustomPattern as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await audit.record_action(
+        "pattern.create", "pattern", _actor_from_principal(principal), resource_id=row["id"], details={"name": row["name"]}
+    )
     return CustomPatternResponse(**row)
 
 
@@ -968,7 +1009,11 @@ async def list_custom_patterns() -> CustomPatternListResponse:
 
 
 @app.patch("/patterns/{pattern_id}", response_model=CustomPatternResponse, dependencies=[Depends(require_api_key)])
-async def update_custom_pattern(pattern_id: str, request: CustomPatternUpdateRequest) -> CustomPatternResponse:
+async def update_custom_pattern(
+    pattern_id: str,
+    request: CustomPatternUpdateRequest,
+    principal: Optional[dict] = Depends(get_optional_principal),
+) -> CustomPatternResponse:
     try:
         uuid.UUID(pattern_id)
     except ValueError:
@@ -986,11 +1031,16 @@ async def update_custom_pattern(pattern_id: str, request: CustomPatternUpdateReq
         raise HTTPException(status_code=400, detail=str(exc))
     if row is None:
         raise HTTPException(status_code=404, detail=f"No pattern found with id {pattern_id!r}")
+    await audit.record_action(
+        "pattern.update", "pattern", _actor_from_principal(principal), resource_id=pattern_id, details={"name": row["name"]}
+    )
     return CustomPatternResponse(**row)
 
 
 @app.delete("/patterns/{pattern_id}", dependencies=[Depends(require_api_key)])
-async def delete_custom_pattern(pattern_id: str) -> dict:
+async def delete_custom_pattern(
+    pattern_id: str, principal: Optional[dict] = Depends(get_optional_principal)
+) -> dict:
     try:
         uuid.UUID(pattern_id)
     except ValueError:
@@ -999,6 +1049,7 @@ async def delete_custom_pattern(pattern_id: str) -> dict:
     deleted = await custom_patterns.delete_pattern(pattern_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No pattern found with id {pattern_id!r}")
+    await audit.record_action("pattern.delete", "pattern", _actor_from_principal(principal), resource_id=pattern_id)
     return {"deleted": True, "id": pattern_id}
 
 
@@ -1127,12 +1178,17 @@ async def delete_schedule(schedule_id: str) -> dict:
 # still deliberately left on require_api_key from the earlier Keycloak pass),
 # so they go straight to require_role rather than needing a separate
 # migration step. See api/integrations.py and claude_code_user_management_prompt.md.
-@app.post("/integrations", response_model=IntegrationCreatedResponse, dependencies=[Depends(require_role("admin"))])
-async def create_integration(request: IntegrationCreateRequest) -> IntegrationCreatedResponse:
+@app.post("/integrations", response_model=IntegrationCreatedResponse)
+async def create_integration(
+    request: IntegrationCreateRequest, principal: Optional[dict] = Depends(require_role("admin"))
+) -> IntegrationCreatedResponse:
     try:
         row = await integrations.create_integration(request.name)
     except InvalidIntegration as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await audit.record_action(
+        "integration.create", "integration", _actor_from_principal(principal), resource_id=row["id"], details={"name": row["name"]}
+    )
     return IntegrationCreatedResponse(**row)
 
 
@@ -1142,8 +1198,10 @@ async def list_integrations() -> IntegrationListResponse:
     return IntegrationListResponse(integrations=[IntegrationResponse(**row) for row in rows])
 
 
-@app.delete("/integrations/{integration_id}", dependencies=[Depends(require_role("admin"))])
-async def revoke_integration(integration_id: str) -> dict:
+@app.delete("/integrations/{integration_id}")
+async def revoke_integration(
+    integration_id: str, principal: Optional[dict] = Depends(require_role("admin"))
+) -> dict:
     try:
         uuid.UUID(integration_id)
     except ValueError:
@@ -1151,6 +1209,9 @@ async def revoke_integration(integration_id: str) -> dict:
     revoked = await integrations.revoke_integration(integration_id)
     if not revoked:
         raise HTTPException(status_code=404, detail=f"No active integration found with id {integration_id!r}")
+    await audit.record_action(
+        "integration.revoke", "integration", _actor_from_principal(principal), resource_id=integration_id
+    )
     return {"revoked": True, "id": integration_id}
 
 
@@ -1158,12 +1219,17 @@ async def revoke_integration(integration_id: str) -> dict:
 # deployment is an admin-level decision, same as integrations above); GET is
 # on require_api_key like GET /patterns - a scan-time policy dropdown needs
 # to list custom policies for any caller, not just admins.
-@app.post("/policies", response_model=CustomPolicyResponse, dependencies=[Depends(require_role("admin"))])
-async def create_custom_policy(request: CustomPolicyCreateRequest) -> CustomPolicyResponse:
+@app.post("/policies", response_model=CustomPolicyResponse)
+async def create_custom_policy(
+    request: CustomPolicyCreateRequest, principal: Optional[dict] = Depends(require_role("admin"))
+) -> CustomPolicyResponse:
     try:
         row = await custom_policies.create_policy(request.name, request.tiers)
     except InvalidCustomPolicy as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await audit.record_action(
+        "policy.create", "policy", _actor_from_principal(principal), resource_id=row["id"], details={"name": row["name"]}
+    )
     return CustomPolicyResponse(**row)
 
 
@@ -1178,8 +1244,12 @@ async def list_detector_types() -> DetectorTypesResponse:
     return DetectorTypesResponse(detector_types=custom_policies.known_detector_types())
 
 
-@app.patch("/policies/{policy_id}", response_model=CustomPolicyResponse, dependencies=[Depends(require_role("admin"))])
-async def update_custom_policy(policy_id: str, request: CustomPolicyUpdateRequest) -> CustomPolicyResponse:
+@app.patch("/policies/{policy_id}", response_model=CustomPolicyResponse)
+async def update_custom_policy(
+    policy_id: str,
+    request: CustomPolicyUpdateRequest,
+    principal: Optional[dict] = Depends(require_role("admin")),
+) -> CustomPolicyResponse:
     try:
         uuid.UUID(policy_id)
     except ValueError:
@@ -1190,11 +1260,16 @@ async def update_custom_policy(policy_id: str, request: CustomPolicyUpdateReques
         raise HTTPException(status_code=400, detail=str(exc))
     if row is None:
         raise HTTPException(status_code=404, detail=f"No custom policy found with id {policy_id!r}")
+    await audit.record_action(
+        "policy.update", "policy", _actor_from_principal(principal), resource_id=policy_id, details={"name": row["name"]}
+    )
     return CustomPolicyResponse(**row)
 
 
-@app.delete("/policies/{policy_id}", dependencies=[Depends(require_role("admin"))])
-async def delete_custom_policy(policy_id: str) -> dict:
+@app.delete("/policies/{policy_id}")
+async def delete_custom_policy(
+    policy_id: str, principal: Optional[dict] = Depends(require_role("admin"))
+) -> dict:
     try:
         uuid.UUID(policy_id)
     except ValueError:
@@ -1202,6 +1277,7 @@ async def delete_custom_policy(policy_id: str) -> dict:
     deleted = await custom_policies.delete_policy(policy_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"No custom policy found with id {policy_id!r}")
+    await audit.record_action("policy.delete", "policy", _actor_from_principal(principal), resource_id=policy_id)
     return {"deleted": True, "id": policy_id}
 
 
@@ -1210,12 +1286,13 @@ async def delete_custom_policy(policy_id: str) -> dict:
 # not be trusted to bulk-export. Returned as a raw Response (not a
 # response_model) since the payload shape genuinely varies by `scope`; the
 # dashboard triggers a browser download from this rather than displaying it.
-@app.get("/backup", dependencies=[Depends(require_role("admin"))])
-async def download_backup(scope: str = "all") -> Response:
+@app.get("/backup")
+async def download_backup(scope: str = "all", principal: Optional[dict] = Depends(require_role("admin"))) -> Response:
     try:
         payload = await backup.export_backup(scope)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await audit.record_action("backup.download", "backup", _actor_from_principal(principal), details={"scope": scope})
     filename = f"argus-backup-{scope}-{datetime.now(timezone.utc).date().isoformat()}.json"
     return Response(
         content=json.dumps(payload, indent=2),
@@ -1229,8 +1306,10 @@ async def download_backup(scope: str = "all") -> Response:
 # deliberately left out. Admin-only, same as the download side - uploading a
 # batch of new detectors/policies is exactly as sensitive as authoring them
 # by hand one at a time through POST /patterns and POST /policies.
-@app.post("/backup/restore", response_model=RestoreBackupResponse, dependencies=[Depends(require_role("admin"))])
-async def restore_backup(file: UploadFile = File(...)) -> RestoreBackupResponse:
+@app.post("/backup/restore", response_model=RestoreBackupResponse)
+async def restore_backup(
+    file: UploadFile = File(...), principal: Optional[dict] = Depends(require_role("admin"))
+) -> RestoreBackupResponse:
     content = await file.read()
     try:
         data = json.loads(content)
@@ -1240,6 +1319,12 @@ async def restore_backup(file: UploadFile = File(...)) -> RestoreBackupResponse:
         raise HTTPException(status_code=400, detail="Not a valid backup file: expected a JSON object")
 
     result = await backup.import_backup(data)
+    await audit.record_action(
+        "backup.restore",
+        "backup",
+        _actor_from_principal(principal),
+        details={"patterns_created": result["patterns"]["created"], "policies_created": result["policies"]["created"]},
+    )
     return RestoreBackupResponse(**result)
 
 
@@ -1247,12 +1332,13 @@ async def restore_backup(file: UploadFile = File(...)) -> RestoreBackupResponse:
 # different artifact (gzip-compressed SQL, not JSON) meant for disaster
 # recovery/migration, not browsing, so it gets its own endpoint rather than
 # a fourth `scope` value on the JSON one.
-@app.get("/backup/database", dependencies=[Depends(require_role("admin"))])
-async def download_database_backup() -> Response:
+@app.get("/backup/database")
+async def download_database_backup(principal: Optional[dict] = Depends(require_role("admin"))) -> Response:
     try:
         dump = await backup.export_database_dump()
     except backup.DatabaseBackupError as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+    await audit.record_action("backup.download_database", "backup", _actor_from_principal(principal))
     filename = f"argus-db-backup-{datetime.now(timezone.utc).date().isoformat()}.sql.gz"
     return Response(
         content=dump,

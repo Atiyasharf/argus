@@ -8,6 +8,7 @@ import JobsPage from './pages/JobsPage'
 import HistoryListPage from './pages/HistoryListPage'
 import HistoryDetailPage from './pages/HistoryDetailPage'
 import FalsePositivesPage from './pages/FalsePositivesPage'
+import AuditLogPage from './pages/AuditLogPage'
 import CustomPatternsPage from './pages/CustomPatternsPage'
 import ReportsPage from './pages/ReportsPage'
 import DataMapPage from './pages/DataMapPage'
@@ -81,6 +82,7 @@ export default function App() {
         <Route path="/scans" element={<HistoryListPage />} />
         <Route path="/scans/:id" element={<HistoryDetailPage />} />
         <Route path="/false-positives" element={<FalsePositivesPage />} />
+        <Route path="/audit-log" element={<AuditLogPage />} />
         <Route path="/patterns" element={<CustomPatternsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/data-map" element={<DataMapPage />} />
