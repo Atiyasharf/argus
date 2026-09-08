@@ -3,7 +3,7 @@ export type Sensitivity = 'public' | 'internal' | 'confidential' | 'restricted'
 export type ScanType = 'text' | 'file' | 'db' | 'db_discover' | 's3' | 's3_prefix' | 'folder' | 'folder_upload' | 'archive'
 export type ScanMode = 'sync' | 'async'
 
-export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare'] as const
+export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare', 'eu-gdpr', 'uae-pdpl'] as const
 export type PolicyName = (typeof POLICIES)[number]
 
 export interface Match {

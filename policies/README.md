@@ -4,6 +4,10 @@ Policy packs map each detector's data type to a sensitivity tier (`public` / `in
 
 - `default.yaml` — the baseline pack, used when no `policy` is specified.
 - `banking.yaml`, `telecom.yaml`, `government.yaml`, `healthcare.yaml` — industry packs.
+- `eu-gdpr.yaml`, `uae-pdpl.yaml` — international samples, re-tiering the same detector types against
+  EU GDPR and the UAE's PDPL instead of Pakistani statute. These exist as a template: Argus can't ship
+  a pack for every country by itself, so **contributions adding your own country/region are welcome** —
+  see [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the format and what a review looks for.
 
 ## Regulatory basis (reviewed 2026-08-07)
 
