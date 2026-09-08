@@ -14,6 +14,7 @@ const NAV_ITEMS: Array<{ to: string; label: string; end?: boolean }> = [
   { to: '/data-map', label: 'Data Map' },
   { to: '/schedules', label: 'Scheduled scans' },
   { to: '/patterns', label: 'Custom Classifier' },
+  { to: '/standards', label: 'Standards' },
 ]
 
 const SETTINGS_ITEM: { to: string; label: string; end?: boolean } = { to: '/settings', label: 'Settings' }

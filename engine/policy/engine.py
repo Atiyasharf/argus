@@ -1,7 +1,7 @@
 import functools
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import yaml
 
@@ -24,14 +24,21 @@ def _tier_rank(tier: Tier) -> int:
 
 
 @functools.lru_cache(maxsize=None)
-def load_policy_pack(name: str = "default") -> Dict[str, Tier]:
+def _load_pack_file(name: str) -> Dict[str, Any]:
+    """Raw parsed YAML for one pack - shared by load_policy_pack (tiers only,
+    the hot per-scan path) and get_pack_info (name/description too, for the
+    dashboard's Standards page - see api/main.py's GET /policies/packs).
+    Cached same as load_policy_pack itself: these files only change via a
+    code/content deploy, never at runtime."""
     path = POLICIES_DIR / f"{name}.yaml"
     if not path.exists():
         raise ValueError(f"Unknown policy pack: {name!r}")
-
     with path.open("r", encoding="utf-8") as fh:
-        data = yaml.safe_load(fh) or {}
+        return yaml.safe_load(fh) or {}
 
+
+def load_policy_pack(name: str = "default") -> Dict[str, Tier]:
+    data = _load_pack_file(name)
     tiers = data.get("tiers", {})
     resolved: Dict[str, Tier] = {}
     for detector, tier_name in tiers.items():
@@ -40,6 +47,28 @@ def load_policy_pack(name: str = "default") -> Dict[str, Tier]:
         except ValueError:
             raise ValueError(f"Policy pack {name!r} has an invalid tier {tier_name!r} for detector {detector!r}")
     return resolved
+
+
+def get_pack_info(name: str) -> Dict[str, Any]:
+    """name/description/tiers for one pack, for display rather than
+    classification - the dashboard's Standards page shows this so a user can
+    see what a pack is and how it classifies data without reading the YAML
+    file directly on GitHub."""
+    data = _load_pack_file(name)
+    return {
+        "name": data.get("name", name),
+        "description": (data.get("description") or "").strip(),
+        "tiers": load_policy_pack(name),
+    }
+
+
+def list_builtin_packs() -> List[Dict[str, Any]]:
+    """Every shipped policies/*.yaml pack, discovered by scanning the
+    directory rather than a hardcoded name list - a new pack (built-in or
+    community-contributed per policies/CONTRIBUTING.md) shows up here the
+    moment its file exists, with no code change needed."""
+    names = sorted(path.stem for path in POLICIES_DIR.glob("*.yaml"))
+    return [get_pack_info(name) for name in names]
 
 
 def classify_match(match: Match, pack: Dict[str, Tier], custom_tiers: Optional[Dict[str, Tier]] = None) -> Tier:

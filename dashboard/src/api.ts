@@ -8,6 +8,7 @@ import type {
   IntegrationCreated,
   JobStatusResult,
   JobSummary,
+  PolicyPackInfo,
   ScanHistoryDetail,
   ScanHistorySummary,
   ScanResult,
@@ -410,6 +411,10 @@ export function deletePolicy(id: string): Promise<{ deleted: boolean; id: string
 
 export function getDetectorTypes(): Promise<string[]> {
   return request<{ detector_types: string[] }>('/policies/detector-types').then((body) => body.detector_types)
+}
+
+export function listPolicyPacks(): Promise<PolicyPackInfo[]> {
+  return request<{ packs: PolicyPackInfo[] }>('/policies/packs').then((body) => body.packs)
 }
 
 export type BackupScope = 'all' | 'scans' | 'policies'

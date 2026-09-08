@@ -34,7 +34,7 @@ from engine.connectors import file as file_connector
 from engine.connectors import s3 as s3_connector
 from engine.detectors import detect_all
 from engine.detectors.base import Match
-from engine.policy import Tier, classify_matches, load_policy_pack, overall_tier
+from engine.policy import Tier, classify_matches, list_builtin_packs, load_policy_pack, overall_tier
 
 app = FastAPI(title="Argus", description="Sensitive data classification engine")
 
@@ -352,6 +352,16 @@ class CustomPolicyListResponse(BaseModel):
 
 class DetectorTypesResponse(BaseModel):
     detector_types: List[str]
+
+
+class PolicyPackInfoResponse(BaseModel):
+    name: str
+    description: str
+    tiers: Dict[str, str]
+
+
+class PolicyPackListResponse(BaseModel):
+    packs: List[PolicyPackInfoResponse]
 
 
 class FalsePositiveCreateRequest(BaseModel):
@@ -1242,6 +1252,18 @@ async def list_custom_policies() -> CustomPolicyListResponse:
 @app.get("/policies/detector-types", response_model=DetectorTypesResponse, dependencies=[Depends(require_api_key)])
 async def list_detector_types() -> DetectorTypesResponse:
     return DetectorTypesResponse(detector_types=custom_policies.known_detector_types())
+
+
+# Every shipped policies/*.yaml pack (Pakistani + international samples),
+# with its description and full tier table - backs the dashboard's Standards
+# page (dashboard/src/pages/StandardsPage.tsx), which shows what each pack
+# is and how it classifies data without reading the YAML on GitHub. Not
+# admin-only, unlike write access to custom policies - this is read-only
+# reference information about how classification works, useful to any
+# authenticated user.
+@app.get("/policies/packs", response_model=PolicyPackListResponse, dependencies=[Depends(require_api_key)])
+async def list_policy_packs() -> PolicyPackListResponse:
+    return PolicyPackListResponse(packs=[PolicyPackInfoResponse(**pack) for pack in list_builtin_packs()])
 
 
 @app.patch("/policies/{policy_id}", response_model=CustomPolicyResponse)

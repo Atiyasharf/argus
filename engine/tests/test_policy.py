@@ -1,7 +1,7 @@
 import pytest
 
 from engine.detectors.base import Confidence, Match
-from engine.policy import Tier, classify_matches, load_policy_pack, overall_tier
+from engine.policy import Tier, classify_matches, get_pack_info, list_builtin_packs, load_policy_pack, overall_tier
 
 
 def _match(detector: str) -> Match:
@@ -179,3 +179,22 @@ def test_custom_tier_does_not_affect_builtin_detectors():
     assert classify_matches([cnic_match], policy="default", custom_tiers={"EMPLOYEE_ID": Tier.PUBLIC}) == [
         Tier.RESTRICTED
     ]
+
+
+def test_get_pack_info_returns_name_description_and_tiers():
+    info = get_pack_info("default")
+    assert info["name"] == "default"
+    assert len(info["description"]) > 0
+    assert info["tiers"]["CNIC"] == Tier.RESTRICTED
+    assert set(info["tiers"]) == _ALL_DETECTOR_NAMES
+
+
+def test_list_builtin_packs_discovers_every_shipped_pack():
+    # Discovered by scanning policies/*.yaml, not a hardcoded name list - see
+    # engine/policy/engine.py's list_builtin_packs docstring.
+    packs = list_builtin_packs()
+    names = {p["name"] for p in packs}
+    assert {"default", "banking", "telecom", "government", "healthcare", "eu-gdpr", "uae-pdpl"} <= names
+    for pack in packs:
+        assert len(pack["description"]) > 0
+        assert set(pack["tiers"]) == _ALL_DETECTOR_NAMES
