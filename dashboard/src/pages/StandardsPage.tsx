@@ -5,6 +5,49 @@ import SensitivityBadge from '../components/SensitivityBadge'
 
 const PAKISTANI_PACKS = new Set(['default', 'banking', 'telecom', 'government', 'healthcare'])
 
+// Static reference content, not fetched from the API - these five standards
+// are cited as *reasoning* inside the tier-mapping packs above (see
+// policies/STANDARDS.md), not selectable packs themselves. Only GDPR and
+// the UAE PDPL are actual laws with a full "sensitive vs ordinary" list
+// covering enough detector types to make a standalone pack meaningful;
+// PCI DSS only addresses card data, HIPAA only applies within a healthcare
+// context (already covered by `healthcare.yaml`), and NIST SP 800-122 /
+// ISO 27001 aren't data-type lists at all - they're a sensitivity-scoring
+// methodology and a "have a classification scheme" requirement,
+// respectively, neither of which hands you the tier values a pack needs.
+const REFERENCED_STANDARDS: Array<{ name: string; blurb: string; usedFor: string }> = [
+  {
+    name: 'GDPR Articles 9 & 10 (EU)',
+    blurb: 'Names an exhaustive "special category" personal-data list, plus criminal-offense data separately.',
+    usedFor: 'Grounds BIOMETRIC_DATA, RELIGION, POLITICAL_AFFILIATION, ETHNICITY, SEXUAL_ORIENTATION, CRIMINAL_RECORD, and health-record types across every pack - the primary source for eu-gdpr and uae-pdpl.',
+  },
+  {
+    name: 'UAE PDPL (Federal Decree-Law No. 45 of 2021)',
+    blurb: "Defines \"sensitive personal data\" - closely mirrors GDPR's list, folding criminal record into the same definition rather than a separate article.",
+    usedFor: 'Primary source for uae-pdpl.',
+  },
+  {
+    name: 'PCI DSS v4.0.1',
+    blurb: 'Defines Cardholder Data - a card\'s Primary Account Number alone qualifies.',
+    usedFor: 'Directly grounds CREDIT_CARD in every pack. Says nothing about the other ~32 detector types.',
+  },
+  {
+    name: 'HIPAA Safe Harbor (US, 45 CFR §164.514(b)(2))',
+    blurb: 'Names 18 identifiers that make health information individually identifiable.',
+    usedFor: 'Cross-check only for which kinds of fields are re-identification risks (MRN, DOB, email, vehicle IDs, IP addresses, ...) - only carries real legal weight inside a US healthcare/PHI context.',
+  },
+  {
+    name: 'NIST SP 800-122 (US)',
+    blurb: 'Not a data-type list - a six-factor framework (identifiability, quantity, field sensitivity, context of use, confidentiality obligation, access/location) for scoring PII impact.',
+    usedFor: 'Justifies combination reasoning (e.g. NAME_ADDRESS_COMBO outranking either field alone) and general identifiability judgments (IBAN_PK, NTN, PASSPORT, GPS_COORDINATES).',
+  },
+  {
+    name: 'ISO/IEC 27001:2022, Annex A Control 5.12',
+    blurb: 'Requires an organization *have* an information classification scheme - doesn\'t mandate specific tier names or values.',
+    usedFor: "Validates Argus's own four-tier structure as a legitimate choice, and is the only standard here reaching non-personal-data assets (API_KEY, PASSWORD, TRADE_SECRET, MNA_DOCUMENT, CONTRACT).",
+  },
+]
+
 function groupLabel(name: string): 'Pakistan' | 'International' {
   return PAKISTANI_PACKS.has(name) ? 'Pakistan' : 'International'
 }
@@ -111,6 +154,29 @@ export default function StandardsPage() {
             </section>
           )
         })}
+
+      {packs !== null && (
+        <section className="flex flex-col gap-3">
+          <div>
+            <h2 className="text-[11px] font-semibold tracking-wide text-[var(--ink-faint)] uppercase">
+              Standards referenced
+            </h2>
+            <p className="mt-1 text-xs text-[var(--ink-faint)]">
+              Cited as reasoning inside the packs above, not selectable packs themselves - only GDPR and
+              the UAE PDPL are actual laws with a data-type list complete enough to build a pack from.
+            </p>
+          </div>
+          <div className="flex flex-col gap-2">
+            {REFERENCED_STANDARDS.map((s) => (
+              <div key={s.name} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4">
+                <p className="text-sm font-semibold text-[var(--ink)]">{s.name}</p>
+                <p className="mt-1 text-xs text-[var(--ink-muted)]">{s.blurb}</p>
+                <p className="mt-2 text-xs text-[var(--ink-faint)]">{s.usedFor}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
