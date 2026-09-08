@@ -71,6 +71,54 @@ def test_industry_packs_load_and_cover_every_detector(pack_name):
     assert set(pack) == _ALL_DETECTOR_NAMES
 
 
+@pytest.mark.parametrize("pack_name", ["eu-gdpr", "uae-pdpl"])
+def test_international_packs_load_and_cover_every_detector(pack_name):
+    pack = load_policy_pack(pack_name)
+    assert set(pack) == _ALL_DETECTOR_NAMES
+
+
+@pytest.mark.parametrize("pack_name", ["eu-gdpr", "uae-pdpl"])
+def test_international_packs_lower_pakistan_statute_grounded_ids(pack_name):
+    # CNIC/NTN/PASSPORT are `restricted`/`confidential` in default.yaml because
+    # of Pakistan-specific confidentiality statutes (NADRA Ordinance, Income
+    # Tax Ordinance §216) - neither GDPR nor the UAE PDPL names a bare
+    # government-ID or tax-ID number as special-category/sensitive data, so
+    # both international packs lower these relative to default.
+    pack = load_policy_pack(pack_name)
+    default = load_policy_pack("default")
+    assert pack["CNIC"] == Tier.CONFIDENTIAL
+    assert pack["NTN"] == Tier.INTERNAL
+    assert pack["PASSPORT"] == Tier.CONFIDENTIAL
+    assert default["CNIC"] == Tier.RESTRICTED
+    assert default["NTN"] == Tier.CONFIDENTIAL
+    assert default["PASSPORT"] == Tier.RESTRICTED
+
+
+@pytest.mark.parametrize("pack_name", ["eu-gdpr", "uae-pdpl"])
+def test_international_packs_keep_special_category_data_restricted(pack_name):
+    # Both GDPR Art. 9 and the UAE PDPL's sensitive-personal-data definition
+    # name these categories explicitly - unchanged from default.yaml.
+    pack = load_policy_pack(pack_name)
+    for detector in (
+        "BIOMETRIC_DATA",
+        "RELIGION",
+        "POLITICAL_AFFILIATION",
+        "ETHNICITY",
+        "SEXUAL_ORIENTATION",
+        "CRIMINAL_RECORD",
+        "MRN",
+        "PATIENT_RECORD",
+        "PRESCRIPTION_LAB_RESULT",
+    ):
+        assert pack[detector] == Tier.RESTRICTED
+
+
+def test_classify_matches_respects_an_international_policy():
+    cnic_match = _match("CNIC")
+    assert classify_matches([cnic_match], policy="default") == [Tier.RESTRICTED]
+    assert classify_matches([cnic_match], policy="eu-gdpr") == [Tier.CONFIDENTIAL]
+
+
 def test_banking_pack_elevates_ntn_and_mobile_above_default():
     banking = load_policy_pack("banking")
     default = load_policy_pack("default")

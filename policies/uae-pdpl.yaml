@@ -1,0 +1,73 @@
+name: uae-pdpl
+description: >
+  A sample international policy pack, re-tiering the same detector types `default.yaml` covers,
+  grounded in the UAE's Federal Decree-Law No. 45 of 2021 on the Protection of Personal Data (PDPL)
+  instead of Pakistani statute. Contributed as a template for community-added country/region packs -
+  see policies/CONTRIBUTING.md for the format and how to add your own. This is a cross-check against a
+  well-known law, not a compliance certification: it does not make Argus, or anyone using it, PDPL-
+  compliant. Get real legal review before relying on this for an actual compliance program.
+
+  The PDPL defines "sensitive personal data" as data revealing racial or ethnic origin, political
+  opinions, religious or philosophical beliefs, criminal record, health and genetic data, biometric
+  data used to identify a person, or data concerning sex life - closely mirroring GDPR Article 9,
+  with one notable structural difference: the PDPL folds criminal-record data directly into its single
+  "sensitive personal data" definition, rather than GDPR's split between Article 9 (special category)
+  and the separately-provisioned Article 10 (criminal-offense data). In practice this doesn't change
+  any tier value here (criminal record is `restricted` either way), but it's worth documenting as an
+  example of how two laws can classify the same data differently in structure while agreeing on
+  outcome. As with `eu-gdpr.yaml`, no UAE-specific statute naming a bare government-ID or tax-ID
+  number as sensitive was found during research for this pack - the same three detectors are lowered
+  from `default.yaml` for the same reason (the Pakistan-specific statutes that justified their higher
+  tier there don't apply here, and PDPL's own sensitive-data list doesn't name bare ID/tax numbers
+  either).
+
+tiers:
+  # --- Differs from default.yaml, same reasoning as eu-gdpr.yaml: no UAE
+  # statute analogous to Pakistan's NADRA Ordinance or Income Tax Ordinance
+  # §216 was found naming a bare government-ID or tax-ID number as sensitive
+  # personal data under the PDPL.
+  CNIC: confidential       # Pakistan-format-specific anyway; kept for fail-safe completeness
+  NTN: internal
+  PASSPORT: confidential
+
+  # Pakistan-format-specific detectors with no PDPL-specific reasoning of
+  # their own (a "PK"-prefixed IBAN or Pakistani mobile prefix won't match
+  # UAE data) - kept at default.yaml's value for fail-safe completeness.
+  IBAN_PK: restricted
+  MOBILE_PK: internal
+
+  # Everything below matches default.yaml - either directly named by the
+  # PDPL's sensitive-personal-data definition, or jurisdiction-agnostic
+  # engineering judgment the PDPL doesn't contradict. See
+  # policies/STANDARDS.md for the fuller citation table (written against
+  # GDPR/HIPAA/PCI/NIST/ISO, not PDPL specifically, but the same reasoning
+  # applies wherever PDPL's own definition tracks GDPR's).
+  MRN: restricted                  # PDPL sensitive data - health information
+  DOB: confidential
+  NAME_ADDRESS_COMBO: restricted
+  BIOMETRIC_DATA: restricted       # PDPL sensitive data - biometric data used to identify a person
+  CREDIT_CARD: restricted          # PCI DSS v4.0.1 Cardholder Data - a global standard, applies here too
+  EMAIL: internal
+  IP_ADDRESS: internal
+  GPS_COORDINATES: confidential
+  API_KEY: restricted              # ISO/IEC 27001 - not privacy-law scope
+  PASSWORD: restricted
+  VEHICLE_REGISTRATION: internal
+  TRANSACTION_RECORD: confidential
+  PATIENT_RECORD: restricted       # PDPL sensitive data - health information
+  PRESCRIPTION_LAB_RESULT: restricted  # PDPL sensitive data - health information
+  INSURANCE_DETAILS: confidential
+  CDR: confidential
+  CHAT_CONTENT: restricted
+  COURT_RECORD: confidential
+  EMPLOYEE_RECORD: internal
+  PERFORMANCE_REVIEW: internal
+  CONTRACT: internal
+  TRADE_SECRET: restricted
+  MNA_DOCUMENT: restricted
+  RELIGION: restricted             # PDPL sensitive data - religious or philosophical beliefs
+  POLITICAL_AFFILIATION: restricted  # PDPL sensitive data - political opinions
+  ETHNICITY: restricted             # PDPL sensitive data - racial or ethnic origin
+  SEXUAL_ORIENTATION: restricted    # PDPL sensitive data - data concerning sex life
+  CRIMINAL_RECORD: restricted       # PDPL sensitive data - criminal record (folded into the single
+                                    # sensitive-data definition, unlike GDPR's Art. 9/10 split)

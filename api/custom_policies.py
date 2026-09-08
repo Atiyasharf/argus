@@ -25,7 +25,7 @@ _PUBLIC_COLUMNS = "id, name, tiers, created_at"
 # detector type - every detector has an entry there with a comment
 # explaining its tier (see policies/README.md) - reusing it here rather than
 # hand-maintaining a second list that would drift as detectors are added.
-_RESERVED_NAMES = {"default", "banking", "telecom", "government", "healthcare"}
+_RESERVED_NAMES = {"default", "banking", "telecom", "government", "healthcare", "eu-gdpr", "uae-pdpl"}
 
 
 class InvalidCustomPolicy(ValueError):
