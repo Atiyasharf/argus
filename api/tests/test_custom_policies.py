@@ -87,6 +87,18 @@ def test_detector_types_endpoint_lists_known_detectors():
     assert "MOBILE_PK" in types
 
 
+def test_policy_packs_endpoint_lists_every_shipped_pack():
+    # No @requires_db/@requires_keycloak - GET /policies/packs reads
+    # policies/*.yaml directly, no DB or Keycloak involved.
+    resp = client.get("/policies/packs")
+    assert resp.status_code == 200
+    packs = {p["name"]: p for p in resp.json()["packs"]}
+    for name in ("default", "banking", "telecom", "government", "healthcare", "eu-gdpr", "uae-pdpl"):
+        assert name in packs
+        assert len(packs[name]["description"]) > 0
+        assert packs[name]["tiers"]["CNIC"] in ("public", "internal", "confidential", "restricted")
+
+
 @requires_db
 @requires_keycloak
 def test_scan_with_custom_policy_applies_its_tiers_and_falls_back_to_default():

@@ -6,6 +6,16 @@ export type ScanMode = 'sync' | 'async'
 export const POLICIES = ['default', 'banking', 'telecom', 'government', 'healthcare', 'eu-gdpr', 'uae-pdpl'] as const
 export type PolicyName = (typeof POLICIES)[number]
 
+/** GET /policies/packs - every shipped policies/*.yaml pack (Pakistani +
+ * international samples), for the Standards page. `tiers` is the pack's
+ * full detector_type -> sensitivity mapping, the same shape a custom
+ * policy's `tiers` field already has. */
+export interface PolicyPackInfo {
+  name: string
+  description: string
+  tiers: Record<string, Sensitivity>
+}
+
 export interface Match {
   type: string
   text: string
