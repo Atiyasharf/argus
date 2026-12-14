@@ -2,6 +2,8 @@
 
 Open-source, self-hostable data classification platform for Pakistani organisations — banking, telecom, healthcare, e-commerce, and government.
 
+📹 [Watch the intro video](https://github.com/Atiyasharf/argus/releases/download/intro-video-v1/Argus-Intro-Video.mp4)
+
 ## What it does
 
 Argus scans text, files, databases, and cloud storage for sensitive data and classifies it into a sensitivity tier, so an organisation can see where its sensitive data actually lives and stop it leaving in real time.
