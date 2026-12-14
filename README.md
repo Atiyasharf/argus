@@ -8,9 +8,9 @@ Open-source, self-hostable data classification platform for Pakistani organisati
 
 Argus scans text, files, databases, and cloud storage for sensitive data and classifies it into a sensitivity tier, so an organisation can see where its sensitive data actually lives and stop it leaving in real time.
 
-- **Detects** Pakistan-specific identifiers — CNIC, IBAN (PK), NTN, mobile numbers, passport numbers, vehicle registration, medical record numbers — plus generic PII (email, credit card, IP address, date of birth, GPS coordinates, API keys/passwords, biometric data mentions), in English and Urdu/Roman Urdu.
+- **Detects** Pakistan-specific identifiers: CNIC, IBAN (PK), NTN, mobile numbers, passport numbers, vehicle registration, medical record numbers plus generic PII (email, credit card, IP address, date of birth, GPS coordinates, API keys/passwords, biometric data mentions), in English and Urdu/Roman Urdu.
 - **Classifies** every match, and the input as a whole, into one of four tiers: Public / Internal / Confidential / Restricted, using per-industry policy packs (banking, telecom, healthcare, government) or compliance-oriented packs (EU GDPR, UAE PDPL). Custom detection patterns can be added per deployment.
-- **Scans** uploaded files, archives, local folders, SQL/NoSQL databases (Postgres, MySQL, SQL Server, Oracle, MongoDB), S3-compatible object storage, and SharePoint/OneDrive — one-off or on a schedule.
+- **Scans** uploaded files, archives, local folders, SQL/NoSQL databases (Postgres, MySQL, SQL Server, Oracle, MongoDB), S3-compatible object storage, and SharePoint/OneDrive one-off or on a schedule.
 - **Intercepts in real time**: a browser extension blocks sensitive text/files before they're sent to AI chat tools (ChatGPT, Claude, Gemini, and others); an ICAP gateway integrates with network proxies/firewalls; a Milter gateway integrates with mail servers to scan outbound email.
 - **Manages access** with Keycloak-backed login and two roles (Admin/Viewer), alongside a shared-API-key mode for service-to-service callers; records who triggered each scan, raises alerts (email) on key events, and exports history/reports as CSV/PDF from the dashboard.
 
