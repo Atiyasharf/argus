@@ -5,11 +5,11 @@ from api.main import app
 
 client = TestClient(app)
 
-# POST /scan is gated by require_role("admin") (see api/auth.py,
-# claude_code_user_management_prompt.md) with no open-by-default fallback -
-# every test here authenticates via the shared API key, same pattern as
-# api/tests/test_auth.py, since these tests are about detector/classification
-# behavior, not auth itself (that's api/tests/test_keycloak_auth.py's job).
+# POST /scan is gated by require_role("admin") (see api/auth.py) with no
+# open-by-default fallback - every test here authenticates via the shared
+# API key, same pattern as api/tests/test_auth.py, since these tests are
+# about detector/classification behavior, not auth itself (that's
+# api/tests/test_keycloak_auth.py's job).
 
 
 def _auth_headers(monkeypatch) -> dict:

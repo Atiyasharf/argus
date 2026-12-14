@@ -479,11 +479,11 @@ async def scan(
     policy: str = "default",
     principal: Optional[dict] = Depends(require_role("admin")),
 ) -> ScanResponse:
-    # The one endpoint migrated to Keycloak role enforcement so far (see
-    # claude_code_user_management_prompt.md) - require_role("admin") replaces
-    # require_api_key here specifically, with no "open by default" fallback,
-    # since demonstrating real enforcement is the point of this slice. Every
-    # other scan-submission endpoint is unchanged this pass.
+    # The one endpoint migrated to Keycloak role enforcement so far -
+    # require_role("admin") replaces require_api_key here specifically, with
+    # no "open by default" fallback, since demonstrating real enforcement is
+    # the point of this slice. Every other scan-submission endpoint is
+    # unchanged this pass.
     base_policy, policy_tiers = await _resolve_policy(policy)
     custom_defs, pattern_tiers = await custom_patterns.load_active_patterns()
     matches = detect_all(request.text, custom_patterns=custom_defs)
@@ -1187,7 +1187,7 @@ async def delete_schedule(schedule_id: str) -> dict:
 # Admin-only, like POST /scan - these are new endpoints (not part of the 24
 # still deliberately left on require_api_key from the earlier Keycloak pass),
 # so they go straight to require_role rather than needing a separate
-# migration step. See api/integrations.py and claude_code_user_management_prompt.md.
+# migration step. See api/integrations.py.
 @app.post("/integrations", response_model=IntegrationCreatedResponse)
 async def create_integration(
     request: IntegrationCreateRequest, principal: Optional[dict] = Depends(require_role("admin"))

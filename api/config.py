@@ -34,8 +34,8 @@ API_KEY = os.environ.get("API_KEY")
 SCHEDULE_ENCRYPTION_KEY = os.environ.get("SCHEDULE_ENCRYPTION_KEY")
 
 # Keycloak realm this API verifies Bearer tokens against (see api/auth.py's
-# require_role) - see claude_code_user_management_prompt.md and
-# deploy/keycloak/argus-realm.json. KEYCLOAK_URL is the *internal*
+# require_role) - see deploy/keycloak/argus-realm.json. KEYCLOAK_URL is the
+# *internal*
 # (container-to-container) address; the browser talks to Keycloak directly at
 # a different, public-facing URL (dashboard/src/keycloak.ts), not through
 # this API at all - the API only ever fetches the realm's public JWKS from

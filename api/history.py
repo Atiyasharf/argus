@@ -30,8 +30,8 @@ CREATE TABLE IF NOT EXISTS scan_history (
 # _ALTER_ADD_RETRIED_FROM_SQL). Nullable and untyped beyond TEXT on purpose:
 # it holds either a Keycloak user's email or the literal string "api-key" (see
 # POST /scan in api/main.py) or NULL for every scan-submission endpoint not
-# yet migrated to role-based auth (claude_code_user_management_prompt.md's
-# Phase A covers POST /scan only).
+# yet migrated to role-based auth (the Keycloak RBAC rollout's first phase
+# covers POST /scan only).
 _ALTER_ADD_TRIGGERED_BY_SQL = "ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS triggered_by TEXT"
 _CREATE_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_scan_history_created_at ON scan_history (created_at DESC)"
 
